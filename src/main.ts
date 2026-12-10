@@ -2845,3 +2845,19 @@ bWipe.addEventListener('pointerdown', (e) => {
   location.reload();
 });
 dSet.appendChild(bWipe);
+let adsOn = false;
+const baseFov = camera.fov;
+const bAds = document.createElement('button');
+bAds.id = 'bAds';
+bAds.className = 'pb';
+bAds.textContent = 'Прицел';
+bAds.style.cssText = 'position:fixed;right:18px;bottom:168px;z-index:10;padding:8px 11px;touch-action:manipulation';
+$('ui').appendChild(bAds);
+bAds.addEventListener('pointerdown', (e) => {
+  e.stopPropagation();
+  e.preventDefault();
+  adsOn = !adsOn;
+  camera.fov = adsOn ? 46 : baseFov;
+  camera.updateProjectionMatrix();
+  bAds.style.background = adsOn ? '#c84b2a' : '';
+});
