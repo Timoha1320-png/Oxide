@@ -82,6 +82,7 @@ import {
   initBotsAndWildlife,
   resetBotBrains,
   tickBotsAndWildlife,
+  type BotEnv,
 } from './bots';
 
 // ───────────── Константы клиента ─────────────
@@ -161,7 +162,18 @@ function findSpawn(): Vec3 {
 }
 
 player.pos = findSpawn();
-initBotsAndWildlife(world);
+const botEnv: BotEnv = {
+  mapHalf: MAP_HALF,
+  groundY: getHeight,
+  isLand: (x, z) => getHeight(x, z) > 0.05,
+  isBeach: (x, z) => {
+    const h = getHeight(x, z);
+    return h > 0.05 && h < 3;
+  },
+  isBuildable: (x, z) => getHeight(x, z) > 0.5,
+  requireTools: false,
+};
+initBotsAndWildlife(world, botEnv);
 
 // Сетка ресурсных узлов (статичные позиции)
 const NODE_CELL = 24;
@@ -1841,7 +1853,7 @@ function hurt(kind: 'bot' | 'boar', ent: BotEntity | BoarEntity, amount: number,
     return;
   }
   const was = ent.alive;
-  damageEntity(world, { kind, id: ent.id, amount, source: { kind: 'player', id: player.id }, zone, weapon });
+  damageEntity(world, kind, ent.id, amount, { kind: 'player', id: player.id });
   hitMarker();
   if (was && !ent.alive && kind === 'bot') player.hp = Math.min(PLAYER.MAX_HP, player.hp + PLAYER.KILL_HEAL);
 }
@@ -1869,7 +1881,7 @@ function openCrate(c: Crate): void {
 const MELEE_DMG: Partial<Record<ItemId, number>> = {
   cobblestone: 10, stone_axe: 18, iron_axe: 25, stone_pickaxe: 14, iron_pickaxe: 20, mallet: 15,
 };
-const isGatherTool = (id: ItemId | undefined): id is GatherToolId => !!id && id in GATHER_COOLDOWN;
+const isGatherTool = (id: ItemId | undefined): boolean => !!id && id !== 'hand' && id in GATHER_COOLDOWN;
 
 function shoot(w: 'revolver' | 'ak' | 'rifle'): void {
   const o = eyePos();
@@ -1900,7 +1912,7 @@ function spawnProj(kind: 'arrow' | 'rocket', speed: number): void {
 
 function meleeOrGather(id: ItemId | undefined): void {
   const hit = traceTargets(eyePos(), lookDir(), 3.4, true);
-  const tool: GatherToolId = isGatherTool(id) ? id : 'hand';
+  const tool = (isGatherTool(id) ? id : 'hand') as GatherToolId;
   swing = 0.7;
   atkCd = 0.55;
   if (!hit) return;
@@ -2085,7 +2097,7 @@ function updateProjectiles(dt: number): void {
           const l = Math.hypot(pr.vel.x, pr.vel.y, pr.vel.z) || 1;
           const dir: Vec3 = { x: pr.vel.x / l, y: pr.vel.y / l, z: pr.vel.z / l };
           const res = explode(world, { ...pr.pos }, pr.ownerId, dir);
-          applyExplosionEvents(world, res.events);
+          applyExplosionEvents(world, res.events, { kind: 'player', id: pr.ownerId });
           addExplosionFx(pr.pos);
         }
       }
@@ -2166,7 +2178,7 @@ $('bLvD').addEventListener('click', () => {
 });
 $('bPlace').addEventListener('click', () => {
   const c = aheadCell();
-  toastResult(placePiece(world, player, BUILD_KINDS[bs.kind]!, c.gx, c.gz, bs.level, bs.rot));
+  toastResult(placePiece(world, player, BUILD_KINDS[bs.kind]!, c.gx, c.gz, bs.level, bs.rot, botEnv));
 });
 $('bUpg').addEventListener('click', () => {
   const c = aheadCell();
@@ -2183,7 +2195,7 @@ $('bUpg').addEventListener('click', () => {
     toast('Максимальный уровень');
     return;
   }
-  toastResult(upgradePiece(world, player, best.id, next));
+  toastResult(upgradePiece(world, player, best.id, next, botEnv));
 });
 function updateGhost(): void {
   if (!bs.on) return;
@@ -2402,7 +2414,7 @@ function frame(now: number): void {
       if (id === 'ak' || !['bow', 'launcher', 'splint', 'tc', 'furnace', 'storage_box', 'revolver', 'rifle', 'door_wood', 'door_iron', 'door_mvk'].includes(id)) doAttack();
     }
   }
-  tickBotsAndWildlife(world, dt);
+  tickBotsAndWildlife(world, botEnv, dt);
   tickFurnaces(world, dt);
   tickBags(world, dt);
   updateProjectiles(dt);
