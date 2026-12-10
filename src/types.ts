@@ -7,18 +7,18 @@ export type EntityId = number;
 
 // ───────────── Мир ─────────────
 export const WORLD = {
-  SIZE: 3000,                 // остров 3×3 км
+  SIZE: 3000,
   BOT_COUNT: 10,
   GAS_STATION_COUNT: 3,
   LUMBERJACK_COUNT: 1,
   BARREL_SCRAP: 10,
-  CRATES_NORMAL: 30,          // по 2 на каждой заправке + по карте
+  CRATES_NORMAL: 30,
   CRATES_NORMAL_PER_GAS_STATION: 2,
   CRATES_RED: 15,
   CRATES_MILITARY: 10,
   CRATE_MAX_ITEMS: 3,
-  ROAD_MIN_DIST_FROM_SHORE: 40,   // дороги не у самой кромки воды
-  NODE_FORBIDDEN_ON_ROAD: true,   // запрет нод на дороге
+  ROAD_MIN_DIST_FROM_SHORE: 40,
+  NODE_FORBIDDEN_ON_ROAD: true,
   BAG_TTL: 300,
   CARCASS_TTL: 300,
 } as const;
@@ -26,15 +26,15 @@ export const WORLD = {
 export const DAY_CYCLE = {
   DAY_SECONDS: 600,
   NIGHT_SECONDS: 240,
-  NIGHT_LIGHT_FACTOR: 0.5,    // ночью интенсивность света 0.5 от дневной (плавный переход в main.ts)
+  NIGHT_LIGHT_FACTOR: 0.5,
 } as const;
 
 export type Phase = 'day' | 'night';
 
 export const COLORS = {
   WATER: 0x2a6fb5,
-  BEACH: 0xf2e3a0,            // светло-жёлтый пляж
-  ROAD: 0xc68642,             // тёмно-жёлтый (цвет кожи) песок
+  BEACH: 0xf2e3a0,
+  ROAD: 0xc68642,
 } as const;
 
 export type PoiKind = 'gas_station' | 'lumberjack';
@@ -42,13 +42,12 @@ export interface Poi {
   id: EntityId;
   kind: PoiKind;
   pos: Vec2;
-  flatRadius: number;         // выровненная площадка
-  safeZone: boolean;          // лесоруб: без урона и стройки
-  hasRecycler: boolean;       // переработчик на лесорубе
+  flatRadius: number;
+  safeZone: boolean;
+  hasRecycler: boolean;
 }
 
 export interface RoadSegment { a: Vec2; b: Vec2; width: number; }
-
 export interface Barrel { id: EntityId; pos: Vec2; scrap: number; alive: boolean; }
 
 export type CrateTier = 'normal' | 'red' | 'military';
@@ -56,33 +55,22 @@ export interface Crate {
   id: EntityId;
   tier: CrateTier;
   pos: Vec2;
-  slots: (ItemStack | null)[]; // максимум CRATE_MAX_ITEMS
+  slots: (ItemStack | null)[];
   looted: boolean;
 }
 
 // ───────────── Предметы ─────────────
 export type ItemId =
-  // ресурсы
 
   | 'wood' | 'stone' | 'iron_ore' | 'sulfur_ore' | 'mvk_ore'
   | 'iron_ingot' | 'sulfur_ingot' | 'mvk_ingot'
   | 'coal' | 'gunpowder' | 'cloth' | 'leather' | 'scrap'
-  // инструменты
-
   | 'cobblestone' | 'stone_axe' | 'iron_axe' | 'iron_pickaxe'
-  // оружие
-
   | 'bow' | 'arrow' | 'revolver' | 'rifle' | 'ak' | 'bullet'
   | 'rocket' | 'rocket_launcher'
-  // стройка и станции
-
   | 'building_plan' | 'hammer' | 'tc' | 'storage_box' | 'furnace' | 'workbench' | 'ladder'
   | 'door_wood' | 'door_iron' | 'door_mvk'
-  // расходники
-
   | 'bandage' | 'splint'
-  // броня
-
   | 'leather_helmet' | 'leather_chest' | 'iron_helmet' | 'iron_chest';
 
 export const STACK_SIZE: Record<ItemId, number> = {
@@ -98,13 +86,12 @@ export const STACK_SIZE: Record<ItemId, number> = {
   leather_helmet: 1, leather_chest: 1, iron_helmet: 1, iron_chest: 1,
 };
 
-/** Предметы с hp (снятые двери) никогда не сливаются. */
 export const HP_ITEMS: readonly ItemId[] = ['door_wood', 'door_iron', 'door_mvk'];
 
 export interface ItemStack {
   id: ItemId;
   count: number;
-  hp?: number;                // для дверей — текущий hp
+  hp?: number;
 }
 
 export const ITEM_NAME_RU: Record<ItemId, string> = {
@@ -124,34 +111,34 @@ export const ITEM_NAME_RU: Record<ItemId, string> = {
 // ───────────── Инвентарь ─────────────
 export const INVENTORY = {
   HOTBAR_SLOTS: 6,
-  BACKPACK_SLOTS: 10,         // невыбрасываемый рюкзак
-  ARMOR_SLOTS: 2,             // голова, тело
-  START_ITEMS: [{ id: 'cobblestone', count: 1 }] as ItemStack[], // старт/респавн: ровно 1 булыжник
+  BACKPACK_SLOTS: 10,
+  ARMOR_SLOTS: 2,
+  START_ITEMS: [{ id: 'cobblestone', count: 1 }] as ItemStack[],
 } as const;
 
 export type ArmorSlot = 'head' | 'body';
 export type ArmorSlots = Record<ArmorSlot, ItemStack | null>;
 
 export interface Inventory {
-  hotbar: (ItemStack | null)[];   // 6
-  backpack: (ItemStack | null)[]; // 10
+  hotbar: (ItemStack | null)[];
+  backpack: (ItemStack | null)[];
   armor: ArmorSlots;
-  selected: number;               // индекс хотбара
+  selected: number;
 }
 
 export interface LootBag {
   id: EntityId;
   pos: Vec3;
   items: ItemStack[];
-  ttl: number;                    // 300 с
+  ttl: number;
 }
 
 // ───────────── Игрок ─────────────
 export const PLAYER = {
   WALK_SPEED: 5.4,
-  SPRINT_SPEED: 10.8,             // переключатель на iPhone
+  SPRINT_SPEED: 10.8,
   MAX_HP: 100,
-  KILL_HEAL: 10,                  // +10 HP добившему (потолок 100)
+  KILL_HEAL: 10,
   RADIUS: 0.4,
   HEIGHT: 1.8,
 } as const;
@@ -167,12 +154,12 @@ export interface PlayerState {
   alive: boolean;
   sprinting: boolean;
   inventory: Inventory;
-  learned: ItemId[];              // изучено на игрока, не сбрасывается при сносе базы
-  isAdmin: boolean;               // только на сессию
-  flying: boolean;                // /fly: без гравитации, но с коллизиями
-  splintCooldownUntil: number;    // общий КД спалки 30 с
+  learned: ItemId[];
+  isAdmin: boolean;
+  flying: boolean;
+  splintCooldownUntil: number;
   attackCooldownUntil: number;
-  gatherCooldownUntil: number;    // пауза добычи отдельно от боя
+  gatherCooldownUntil: number;
   reloadUntil: number;
 }
 
@@ -183,7 +170,7 @@ export const NODE_HP: Record<NodeKind, number> = {
   tree: 120, rock: 50, iron: 60, sulfur: 50, mvk: 10, cloth_bush: 10,
 };
 export const NODE_SIZE_SCALE: Record<NodeKind, number> = {
-  tree: 1, rock: 1, iron: 1, sulfur: 1, mvk: 1, cloth_bush: 1 / 3, // куст = 1/3 дерева
+  tree: 1, rock: 1, iron: 1, sulfur: 1, mvk: 1, cloth_bush: 1 / 3,
 };
 export const NODE_DROP: Record<NodeKind, ItemId> = {
   tree: 'wood', rock: 'stone', iron: 'iron_ore', sulfur: 'sulfur_ore', mvk: 'mvk_ore', cloth_bush: 'cloth',
@@ -200,12 +187,10 @@ export interface ResourceNode {
 
 export type GatherToolId = 'cobblestone' | 'stone_axe' | 'iron_axe' | 'iron_pickaxe';
 
-/** Пауза добычи (с). Лут сразу за удар, добивание — точный остаток. */
 export const GATHER_COOLDOWN: Record<GatherToolId, number> = {
   cobblestone: 3.4, stone_axe: 2.7, iron_axe: 2.0, iron_pickaxe: 2.0,
 };
 
-/** Выход за удар (инструмент × нода). Отсутствие записи = инструмент не бьёт эту ноду. */
 export const GATHER_YIELD: Record<GatherToolId, Partial<Record<NodeKind, number>>> = {
   cobblestone:  { tree: 6, rock: 10, iron: 6, sulfur: 5, mvk: 1, cloth_bush: 1 },
   stone_axe:    { tree: 6, rock: 10, iron: 6, sulfur: 5, mvk: 1, cloth_bush: 1 },
@@ -219,23 +204,23 @@ export const FURNACE = {
   FUEL_SLOTS: 1,
   OUTPUT_SLOTS: 4,
   TOTAL_SLOTS: 7,
-  SMELT_INTERVAL: 1,              // 1 с на 1 шт.
+  SMELT_INTERVAL: 1,
   COST: { stone: 50 },
 } as const;
 
 export const SMELT_RECIPES: Partial<Record<ItemId, ItemId>> = {
-  iron_ore: 'iron_ingot', sulfur_ore: 'sulfur_ingot', mvk_ore: 'mvk_ingot', // камень не плавится
+  iron_ore: 'iron_ingot', sulfur_ore: 'sulfur_ingot', mvk_ore: 'mvk_ingot',
 };
 
 export interface FurnaceState {
   id: EntityId;
   pos: Vec3;
-  raw: (ItemStack | null)[];      // 2
-  fuel: (ItemStack | null)[];     // 1 (дерево)
-  output: (ItemStack | null)[];   // 4 (слитки + уголь)
+  raw: (ItemStack | null)[];
+  fuel: (ItemStack | null)[];
+  output: (ItemStack | null)[];
   smeltTimer: number;
-  nextRawIndex: number;           // чередование 2 слотов сырья
-  paused: boolean;                // оба выхода не влезают — пауза без расхода
+  nextRawIndex: number;
+  paused: boolean;
 }
 
 // ───────────── Крафт и изучение ─────────────
@@ -248,7 +233,6 @@ export interface CraftRecipe {
   needsWorkbench: boolean;
 }
 
-/** Крафты без изучения. */
 export const CRAFT_RECIPES: CraftRecipe[] = [
   { result: 'stone_axe',     resultCount: 1, cost: { wood: 60, stone: 30 }, needsWorkbench: false },
   { result: 'bow',           resultCount: 1, cost: { wood: 80 }, needsWorkbench: false },
@@ -266,35 +250,37 @@ export const CRAFT_RECIPES: CraftRecipe[] = [
   { result: 'splint',        resultCount: 1, cost: { cloth: 10 }, needsWorkbench: false },
 ];
 
-export const SPLINT_COOLDOWN = 30; // общий КД, с
+export const SPLINT_COOLDOWN = 30;
 
 export interface LearnRecipe {
   item: ItemId;
-  scrapCost: number;              // цена изучения у верстака
-craftCount: number;
+  scrapCost: number;
+  craftCost: Cost;
+  craftCount: number;
 }
-/** Изучение на игрока у верстака за скрап. */
+
 export const LEARN_RECIPES: LearnRecipe[] = [
-{ item: 'bullet',          scrapCost: 20,  craftCost: { gunpowder: 2, iron_ingot: 2 }, craftCount: 1 }, // общий для револьвера, калаша, винтовки
-{ item: 'iron_axe',        scrapCost: 25,  craftCost: { iron_ingot: 30, wood: 30 }, craftCount: 1 },
-{ item: 'iron_pickaxe',    scrapCost: 25,  craftCost: { iron_ingot: 30, wood: 30 }, craftCount: 1 },
-{ item: 'leather_helmet',  scrapCost: 15,  craftCost: { cloth: 10, leather: 30 }, craftCount: 1 },
-{ item: 'leather_chest',   scrapCost: 20,  craftCost: { cloth: 20, leather: 30 }, craftCount: 1 },
-{ item: 'door_iron',       scrapCost: 40,  craftCost: { iron_ingot: 120 }, craftCount: 1 },
-{ item: 'door_mvk',        scrapCost: 100, craftCost: { mvk_ingot: 30 }, craftCount: 1 },
-{ item: 'revolver',        scrapCost: 50,  craftCost: { iron_ingot: 60, wood: 40 }, craftCount: 1 },
-{ item: 'iron_helmet',     scrapCost: 60,  craftCost: { mvk_ingot: 10, iron_ingot: 40 }, craftCount: 1 },
-{ item: 'iron_chest',      scrapCost: 75,  craftCost: { mvk_ingot: 10, iron_ingot: 60 }, craftCount: 1 },
-{ item: 'rifle',           scrapCost: 125, craftCost: { mvk_ingot: 20, iron_ingot: 90 }, craftCount: 1 },
-{ item: 'ak',              scrapCost: 150, craftCost: { mvk_ingot: 30, iron_ingot: 100 }, craftCount: 1 },
-{ item: 'rocket',          scrapCost: 150, craftCost: { sulfur_ingot: 200 }, craftCount: 1 },
-{ item: 'rocket_launcher', scrapCost: 200, craftCost: { iron_ingot: 120, mvk_ingot: 20 }, craftCount: 1 },
+  { item: 'bullet',          scrapCost: 20,  craftCost: { gunpowder: 2, iron_ingot: 2 }, craftCount: 1 },
+  { item: 'iron_axe',        scrapCost: 25,  craftCost: { iron_ingot: 30, wood: 30 }, craftCount: 1 },
+  { item: 'iron_pickaxe',    scrapCost: 25,  craftCost: { iron_ingot: 30, wood: 30 }, craftCount: 1 },
+  { item: 'leather_helmet',  scrapCost: 15,  craftCost: { cloth: 10, leather: 30 }, craftCount: 1 },
+  { item: 'leather_chest',   scrapCost: 20,  craftCost: { cloth: 20, leather: 30 }, craftCount: 1 },
+  { item: 'door_iron',       scrapCost: 40,  craftCost: { iron_ingot: 120 }, craftCount: 1 },
+  { item: 'door_mvk',        scrapCost: 100, craftCost: { mvk_ingot: 30 }, craftCount: 1 },
+  { item: 'revolver',        scrapCost: 50,  craftCost: { iron_ingot: 60, wood: 40 }, craftCount: 1 },
+  { item: 'iron_helmet',     scrapCost: 60,  craftCost: { mvk_ingot: 10, iron_ingot: 40 }, craftCount: 1 },
+  { item: 'iron_chest',      scrapCost: 75,  craftCost: { mvk_ingot: 10, iron_ingot: 60 }, craftCount: 1 },
+  { item: 'rifle',           scrapCost: 125, craftCost: { mvk_ingot: 20, iron_ingot: 90 }, craftCount: 1 },
+  { item: 'ak',              scrapCost: 150, craftCost: { mvk_ingot: 30, iron_ingot: 100 }, craftCount: 1 },
+  { item: 'rocket',          scrapCost: 150, craftCost: { sulfur_ingot: 200 }, craftCount: 1 },
+  { item: 'rocket_launcher', scrapCost: 200, craftCost: { iron_ingot: 120, mvk_ingot: 20 }, craftCount: 1 },
 ];
+
 // ───────────── Стройка ─────────────
 export const BUILD = {
-GRID: 3,                        // сетка 3×3 м
-HEIGHT: 3,                      // высота этажа 3 м
-MAX_LEVEL: 4,                   // level 0..4 — макс. 5 этажей
+GRID: 3,
+HEIGHT: 3,
+MAX_LEVEL: 4,
 TC_RADIUS: 24,
 TC_SLOTS: 10,
 STORAGE_SLOTS: 10,
@@ -302,19 +288,36 @@ STORAGE_SLOTS: 10,
 export type BuildKind = 'foundation' | 'wall' | 'doorway' | 'roof' | 'stairs';
 export type BuildGrade = 'wood' | 'stone' | 'iron' | 'mvk';
 export const GRADE_ORDER: readonly BuildGrade[] = ['wood', 'stone', 'iron', 'mvk'];
-/** Базовая цена (дерево). Лестница-пандус: без грейда. */
 export const BUILD_COST_WOOD: Record<BuildKind, number> = {
 foundation: 60, wall: 40, doorway: 40, roof: 40, stairs: 20,
 };
-/** HP по грейдам [wood, stone, iron, mvk]. */
 export const BUILD_HP: Record<Exclude<BuildKind, 'stairs'>, [number, number, number, number]> = {
-foundation:,
-wall:,
-doorway:,
-roof:,
+foundation: [
+250,
+500,
+1000,
+1750,
+],
+wall: [
+200,
+400,
+750,
+1200,
+],
+doorway: [
+200,
+400,
+750,
+1200,
+],
+roof: [
+200,
+400,
+750,
+1200,
+],
 };
 export const STAIRS_HP = 200;
-/** Грейд киянкой (одинаково для фундамента, стены, проёма, крыши). */
 export const UPGRADE_COST: Record<Exclude<BuildGrade, 'wood'>, Cost> = {
 stone: { stone: 25 },
 iron:  { iron_ingot: 30 },
@@ -327,28 +330,26 @@ export interface BuildPiece {
 id: EntityId;
 kind: BuildKind;
 grade: BuildGrade;
-gx: number;                     // ячейка сетки
+gx: number;
 gz: number;
-level: number;                  // 0..4; фундамент только level 0
+level: number;
 rot: 0 | 1 | 2 | 3;
 hp: number;
 maxHp: number;
 ownerId: EntityId;
 tcId: EntityId | null;
 }
-/** Публичная часть двери — уходит в снимок мира. Без lockCode и списка допущенных. */
 export interface DoorPublic {
 id: EntityId;
-pieceId: EntityId;              // проём
+pieceId: EntityId;
 grade: DoorGrade;
 hp: number;
 maxHp: number;
 open: boolean;
-locked: boolean;                // есть ли код-лок (сам код не раскрывается)
+locked: boolean;
 }
-/** Полное состояние двери — только на стороне судьи. */
 export interface DoorState extends DoorPublic {
-lockCode: string | null;        // код-лок, никогда не попадает в снимок
+lockCode: string | null;
 authorized: EntityId[];
 }
 export interface TcState {
@@ -356,35 +357,60 @@ id: EntityId;
 pos: Vec3;
 ownerId: EntityId;
 radius: number;
-slots: (ItemStack | null)[];    // 10
+slots: (ItemStack | null)[];
 authorized: EntityId[];
 }
 export interface StorageBoxState {
 id: EntityId;
 pos: Vec3;
-slots: (ItemStack | null)[];    // 10
+slots: (ItemStack | null)[];
 }
 // ───────────── Бой ─────────────
 export type ArmorTier = 'none' | 'leather' | 'iron';
 export type HitZone = 'head' | 'body';
 export type WeaponId = 'ak' | 'rifle' | 'revolver' | 'bow' | 'rocket_launcher';
-/** Урон [голова, тело] по типу брони цели. */
 export const GUN_DAMAGE: Record<'ak' | 'rifle', Record<ArmorTier, [number, number]>> = {
-ak:    { none:,  leather:, iron: [30, 20] },
-rifle: { none:, leather:, iron: [50, 35] },
+ak: {
+none: [
+50,
+35,
+],
+leather: [
+40,
+30,
+],
+iron: [
+30,
+20,
+],
+},
+rifle: {
+none: [
+100,
+65,
+],
+leather: [
+75,
+45,
+],
+iron: [
+50,
+35,
+],
+},
 };
-export const BOW_DAMAGE = 50;       // снаряд с гравитацией
-export const REVOLVER_DAMAGE = 35;  // хитскан
+export const BOW_DAMAGE = 50;
+export const REVOLVER_DAMAGE = 35;
 export const ARROW_GRAVITY = 9.8;
 export const LAUNCHER = {
-RELOAD_TIME: 3,                   // с
-CHECK_TIME: 1,                    // проверка наличия ракеты, с
+RELOAD_TIME: 3,
+CHECK_TIME: 1,
 } as const;
 export const EXPLOSION = {
-BASE_DAMAGE: 250,                 // по постройкам, игрокам и ботам
+BASE_DAMAGE: 250,
 SPLASH_RADIUS: 3.8,
 LINEAR_FALLOFF: true,
-REQUIRE_LINE_OF_SIGHT: true,      // 0 без прямой видимости
+REQUIRE_LINE_OF_SIGHT: true,
 } as const;
 export type DamageSource =
 | { kind: 'player'; id: EntityId }
@@ -410,12 +436,12 @@ ttl: number;
 // ───────────── Боты и кабан ─────────────
 export const BOT = {
 COUNT: 10,
-SPEED: 3.6,                       // м/с
+SPEED: 3.6,
 AGGRO_MIN: 10,
 AGGRO_MAX: 15,
-LEASH: 30,                        // отцеп
+LEASH: 30,
 MAX_HP: 100,
-BEACH_SPAWN_SHARE: 0.5,           // часть ботов на пляже, остальные разнесены по карте
+BEACH_SPAWN_SHARE: 0.5,
 } as const;
 export type BotState = 'idle' | 'wander' | 'chase' | 'attack' | 'flee' | 'dead';
 export interface BotEntity {
@@ -425,18 +451,18 @@ pos: Vec3;
 yaw: number;
 hp: number;
 state: BotState;
-targetId: EntityId | null;        // игрок или другой бот
+targetId: EntityId | null;
 spawnPos: Vec2;
 weapon: WeaponId | null;
-armor: ArmorSlots;                // слоты head и body, как у игрока
+armor: ArmorSlots;
 inventory: ItemStack[];
-level: number;                    // развитие
+level: number;
 alive: boolean;
 }
 export const BOAR = {
 SPEED: 6.24,
 DAMAGE: 10,
-ATTACK_INTERVAL: 2,               // 10 HP раз в 2 с
+ATTACK_INTERVAL: 2,
 MAX_HP: 60,
 CARCASS_CLOTH: 20,
 CARCASS_LEATHER: 30,
@@ -451,16 +477,15 @@ alive: boolean;
 targetId: EntityId | null;
 attackTimer: number;
 }
-/** Туша: добывается ударами, хранит остаток. */
 export interface Carcass {
 id: EntityId;
 pos: Vec3;
-clothLeft: number;                // старт 20
-leatherLeft: number;              // старт 30
-ttl: number;                      // 300 с
+clothLeft: number;
+leatherLeft: number;
+ttl: number;
 }
 // ───────────── Чат и админка ─────────────
-export const ADMIN_KEYS: readonly string[] = ['admin1', 'admin2']; // проверка только на стороне судьи
+export const ADMIN_KEYS: readonly string[] = ['admin1', 'admin2'];
 export type AdminCommand =
 | { cmd: 'tp'; target: string }
 | { cmd: 'tphere'; target: string }
@@ -472,7 +497,6 @@ author: string;
 text: string;
 time: number;
 }
-/** Любая строка, начинающаяся с "/", не попадает в общий чат и не печатается в историю. */
 export function isCommandLine(text: string): boolean {
 return text.startsWith('/');
 }
@@ -486,7 +510,7 @@ export type ClientMsg =
 | { t: 'craft'; item: ItemId }
 | { t: 'learn'; item: ItemId }
 | { t: 'place'; kind: BuildKind | 'furnace' | 'tc' | 'storage_box' | 'workbench'; gx: number; gz: number; level: number; rot: number }
-| { t: 'place_door'; pieceId: EntityId; from: SlotRef }  // установка двери в проём (hp берётся из стака)
+| { t: 'place_door'; pieceId: EntityId; from: SlotRef }
 | { t: 'upgrade'; pieceId: EntityId; grade: Exclude<BuildGrade, 'wood'> }
 | { t: 'door'; doorId: EntityId; action: 'open' | 'close' | 'lock' | 'unlock' | 'remove'; code?: string }
 | { t: 'use'; item: ItemId }
@@ -503,9 +527,8 @@ export type ServerMsg =
 | { t: 'system'; text: string }
 | { t: 'kill'; killer: string; victim: string };
 // ───────────── Мир / снимок ─────────────
-/** Полное состояние мира — только у судьи. */
 export interface WorldState {
-time: number;                     // секунды в цикле суток
+time: number;
 phase: Phase;
 pois: Poi[];
 roads: RoadSegment[];
@@ -525,7 +548,6 @@ boars: BoarEntity[];
 projectiles: Projectile[];
 nextId: EntityId;
 }
-/** Публичный снимок: двери без lockCode и списка допущенных. */
 export type WorldSnapshot = Omit<WorldState, 'doors'> & { doors: DoorPublic[] };
 // ───────────── Хелперы ─────────────
 export function dayPhaseAt(t: number): Phase {
@@ -539,7 +561,6 @@ return HP_ITEMS.includes(id);
 export function canMerge(a: ItemStack, b: ItemStack): boolean {
 return a.id === b.id && !isHpItem(a.id) && a.hp === undefined && b.hp === undefined;
 }
-/** Тип брони для зоны попадания: голова — слот head, тело — слот body. */
 export function armorTierForZone(armor: ArmorSlots, zone: HitZone): ArmorTier {
 const item = armor[zone];
 if (!item) return 'none';
@@ -547,7 +568,6 @@ if (item.id === 'iron_helmet' || item.id === 'iron_chest') return 'iron';
 if (item.id === 'leather_helmet' || item.id === 'leather_chest') return 'leather';
 return 'none';
 }
-/** Публичное представление двери для снимка (без lockCode). */
 export function toDoorPublic(d: DoorState): DoorPublic {
 return {
 id: d.id,
