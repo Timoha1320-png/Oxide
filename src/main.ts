@@ -2650,3 +2650,119 @@ const syncBotWeapons = (): void => {
   }
 };
 requestAnimationFrame(syncBotWeapons);
+let prevPitch = ctl.pitch;
+const dampRecoil = (): void => {
+  requestAnimationFrame(dampRecoil);
+  const d = ctl.pitch - prevPitch;
+  if (d > 0.015 && d < 0.25) ctl.pitch = prevPitch + d * 0.35;
+  prevPitch = ctl.pitch;
+};
+requestAnimationFrame(dampRecoil);
+
+type BagPoint = { id: number; x: number; z: number; cdUntil: number };
+const sleepBags: BagPoint[] = [];
+let lastDeath: { x: number; z: number } | null = null;
+let wasAlive = true;
+
+const bAddBag = document.createElement('button');
+bAddBag.className = 'pb';
+bAddBag.textContent = 'Спалка';
+$('menu').appendChild(bAddBag);
+bAddBag.addEventListener('pointerdown', (e) => {
+  e.stopPropagation();
+  e.preventDefault();
+  if (sleepBags.length >= 3) sleepBags.shift();
+  sleepBags.push({ id: Date.now(), x: player.pos.x, z: player.pos.z, cdUntil: 0 });
+  toast(`Спалок: ${sleepBags.length}/3`);
+});
+
+const deadBox = document.createElement('div');
+deadBox.style.cssText = 'position:fixed;inset:0;z-index:35;background:#000d;display:none;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:12px';
+deadBox.innerHTML = `<canvas id="dMapDead" width="240" height="240" style="border:1px solid #555;background:#132638"></canvas><div id="dSpawns" class="row" style="flex-wrap:wrap;justify-content:center"></div>`;
+$('ui').appendChild(deadBox);
+
+const toDeadPx = (v: number): number => ((v + MAP_HALF) / (MAP_HALF * 2)) * 240;
+
+const finishSpawn = (x?: number, z?: number): void => {
+  respawn();
+  if (x !== undefined && z !== undefined) {
+    player.pos.x = x;
+    player.pos.z = z;
+    player.pos.y = getHeight(x, z) + 0.1;
+  }
+  deadBox.style.display = 'none';
+};
+
+const renderDead = (): void => {
+  const c = $<HTMLCanvasElement>('dMapDead').getContext('2d')!;
+  c.clearRect(0, 0, 240, 240);
+  c.strokeStyle = '#666';
+  c.strokeRect(20, 20, 200, 200);
+  for (let i = 0; i < sleepBags.length; i++) {
+    const b = sleepBags[i]!;
+    c.fillStyle = performance.now() >= b.cdUntil ? '#4e6' : '#888';
+    c.beginPath();
+    c.arc(toDeadPx(b.x), toDeadPx(b.z), 5, 0, Math.PI * 2);
+    c.fill();
+    c.fillStyle = '#fff';
+    c.fillText(`${i + 1}`, toDeadPx(b.x) + 6, toDeadPx(b.z) + 3);
+  }
+  if (lastDeath) {
+    const dx = toDeadPx(lastDeath.x);
+    const dy = toDeadPx(lastDeath.z);
+    c.strokeStyle = '#f44';
+    c.lineWidth = 2;
+    c.beginPath();
+    c.moveTo(dx - 5, dy - 5);
+    c.lineTo(dx + 5, dy + 5);
+    c.moveTo(dx + 5, dy - 5);
+    c.lineTo(dx - 5, dy + 5);
+    c.stroke();
+  }
+  const box = $('dSpawns');
+  box.innerHTML = '';
+  const beach = document.createElement('button');
+  beach.textContent = 'Пляж';
+  beach.addEventListener('pointerdown', (e) => { e.stopPropagation(); e.preventDefault(); finishSpawn(); });
+  box.appendChild(beach);
+  const now = performance.now();
+  sleepBags.forEach((b, i) => {
+    const btn = document.createElement('button');
+    const left = Math.max(0, Math.ceil((b.cdUntil - now) / 1000));
+    btn.textContent = left > 0 ? `Спалка ${i + 1} (${left}с)` : `Спалка ${i + 1}`;
+    btn.disabled = left > 0;
+    btn.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      if (performance.now() < b.cdUntil) return;
+      const cd = performance.now() + 30000;
+      for (const o of sleepBags) if (Math.hypot(o.x - b.x, o.z - b.z) <= 60) o.cdUntil = cd;
+      finishSpawn(b.x, b.z);
+    });
+    box.appendChild(btn);
+  });
+};
+
+const watchDeath = (): void => {
+  requestAnimationFrame(watchDeath);
+  if (wasAlive && !player.alive) {
+    lastDeath = { x: player.pos.x, z: player.pos.z };
+    deadBox.style.display = 'flex';
+    renderDead();
+  }
+  wasAlive = player.alive;
+  if (deadBox.style.display === 'flex') renderDead();
+};
+requestAnimationFrame(watchDeath);
+const bSuicide = document.createElement('button');
+bSuicide.textContent = 'Переродиться';
+bSuicide.style.cssText = 'margin-top:8px;width:100%;touch-action:manipulation';
+bSuicide.addEventListener('pointerdown', (e) => {
+  e.stopPropagation();
+  e.preventDefault();
+  if (!player.alive) return;
+  openSet(false);
+  player.hp = 0;
+  player.alive = false;
+});
+dSet.appendChild(bSuicide);
