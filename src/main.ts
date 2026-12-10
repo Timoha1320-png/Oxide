@@ -2642,8 +2642,9 @@ const syncBotWeapons = (): void => {
     if (cur && cur.w === w) continue;
     if (cur) cur.mesh.removeFromParent();
     const m = makeHeld(w as ItemId);
-    m.position.set(0.32, 1.05, -0.25);
-    m.scale.setScalar(0.85);
+        m.position.set(0.46, 1.18, -0.42);
+    m.rotation.set(0, Math.PI * 0.5, 0);
+    m.scale.setScalar(1.1);
     g.add(m);
     botWep.set(b.id, { w, mesh: m });
   }
