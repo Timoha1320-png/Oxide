@@ -2809,24 +2809,6 @@ bSuicide.addEventListener('pointerdown', (e) => {
 });
 dSet.appendChild(bSuicide);
 $('dSpawns').style.cssText = 'display:flex;flex-wrap:wrap;justify-content:center;gap:8px;pointer-events:auto';
-deadBox.addEventListener('pointerdown', (e) => {
-  const btn = (e.target as HTMLElement | null)?.closest('button');
-  if (!btn || !deadBox.contains(btn)) return;
-  e.stopImmediatePropagation();
-  e.preventDefault();
-  const txt = btn.textContent ?? '';
-  if (txt === 'Пляж') {
-    finishSpawn();
-    return;
-  }
-  const m = txt.match(/^Спалка (\d+)$/);
-  if (!m) return;
-  const b = sleepBags[Number(m[1]) - 1];
-  if (!b || performance.now() < b.cdUntil) return;
-  const cd = performance.now() + 30000;
-  for (const o of sleepBags) if (Math.hypot(o.x - b.x, o.z - b.z) <= 60) o.cdUntil = cd;
-  finishSpawn(b.x, b.z);
-}, true);
 deadBox.style.pointerEvents = 'auto';
 deadBox.style.touchAction = 'manipulation';
 $('dSpawns').style.touchAction = 'manipulation';
