@@ -2273,13 +2273,13 @@ function updateGhost(): void {
 const selIsMallet = (): boolean => getSelectedStack(player.inventory)?.id === 'mallet';
 
 // ───────────── Респавн / смерть ─────────────
-function respawn(): void {
+function respawn(tx?: number, tz?: number): void {
   const inv = respawnInventory();
   player.inventory = inv;
   player.armor = inv.armor;
   player.hp = PLAYER.MAX_HP;
   player.alive = true;
-  player.pos = findSpawn();
+  player.pos = tx !== undefined && tz !== undefined ? { x: tx, y: getHeight(tx, tz) + 0.2, z: tz } : findSpawn();
   ctl.vy = 0;
   lastHp = player.hp;
   $('dead').style.display = 'none';
@@ -3252,13 +3252,9 @@ const doSpawn = (bag: BagPoint | null): void => {
     const cd = performance.now() + 30000;
     for (const o of sleepBags) if (Math.hypot(o.x - bag.x, o.z - bag.z) <= 60) o.cdUntil = cd;
   }
-    respawnBusyUntil = performance.now() + 1500;
-  respawn();
-  player.hp = 100;
-  player.alive = true;
-  player.pos.x = tx;
-  player.pos.z = tz;
-  player.pos.y = getHeight(tx, tz) + 0.2;
+      respawnBusyUntil = performance.now() + 1500;
+  if (bag) respawn(bag.x, bag.z);
+  else respawn();
   deadBox.style.display = 'none';
 };
 
