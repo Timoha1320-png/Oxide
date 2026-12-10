@@ -2791,3 +2791,6 @@ deadBox.addEventListener('pointerdown', (e) => {
   for (const o of sleepBags) if (Math.hypot(o.x - b.x, o.z - b.z) <= 60) o.cdUntil = cd;
   finishSpawn(b.x, b.z);
 }, true);
+deadBox.style.pointerEvents = 'auto';
+deadBox.style.touchAction = 'manipulation';
+$('dSpawns').style.touchAction = 'manipulation';
