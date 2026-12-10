@@ -1,1065 +1,847 @@
-// src/bots.ts — боты, кабаны, туши, бой, развитие (чистая логика, без THREE)
+// src/bots.ts — боты, кабаны, туши, урон, взрывные события
 
 import {
   BOAR,
   BOT,
   BOW_DAMAGE,
   BUILD,
-  BUILD_COST_WOOD,
-  CRAFT_RECIPES,
-  DOOR_ITEM,
-  EXPLOSION,
-  GATHER_COOLDOWN,
-  GRADE_ORDER,
   GUN_DAMAGE,
-  LEARN_RECIPES,
+  INVENTORY,
   PLAYER,
   REVOLVER_DAMAGE,
+  WORLD,
   armorTierForZone,
-  type ArmorSlots,
+  type ArmorSlot,
   type BoarEntity,
   type BotEntity,
-  type BuildGrade,
-  type BuildKind,
   type Carcass,
-  type Cost,
+  type DamageSource,
   type EntityId,
+  type HitZone,
   type ItemId,
   type ItemStack,
-  type PlayerState,
-  type ResourceNode,
-  type Vec2,
+  type LootBag,
   type Vec3,
-  type WeaponId,
 } from './types';
-import { addItemOrDrop, dropStacks, makeStack, type ActionResult } from './inventory';
-import {
-  explode,
-  inSafeZone,
-  normalizeEdge,
-  placeDoor,
-  placePiece,
-  upgradePiece,
-  type BuildEnv,
-  type BuildWorld,
-} from './build';
-import { harvestNode } from './world';
+import { createRng, randomBeachPoint, randomLandPoint } from './world';
+import { addItemOrDrop } from './inventory';
+import { inSafeZone } from './build';
+
+// ───────────── Типы окружения ─────────────
+export interface BotsWorld {
+  players: any[];
+  bots: BotEntity[];
+  boars: BoarEntity[];
+  carcasses: Carcass[];
+  bags: LootBag[];
+  pieces: any[];
+  doors: any[];
+  nodes?: any[];
+  pois: any[];
+  nextId: number;
+  time?: number;
+  [key: string]: any;
+}
+
+export interface BotEnv {
+  mapHalf: number;
+  groundY: (x: number, z: number) => number;
+  isLand: (x: number, z: number) => boolean;
+  isBeach: (x: number, z: number) => boolean;
+  isBuildable: (x: number, z: number) => boolean;
+  requireTools: boolean;
+}
 
 // ───────────── Константы ─────────────
-const G = BUILD.GRID;
-
-const BOT_BEACH_COUNT = Math.round(BOT.COUNT * BOT.BEACH_SPAWN_SHARE);
-const BOT_MIN_SEPARATION = 45;
-const BOT_RESPAWN_S = 10;
-const LEASH = BOT.LEASH;
-
-const BOAR_COUNT = 6;
+const G: number = BUILD.GRID;
+const H: number = BUILD.HEIGHT;
+const WL = 0;
+const SLAB = 0.2;
+const BOT_RADIUS = 0.35;
+const BOAR_RADIUS = 0.5;
+const BOAR_HEIGHT = 0.95;
+const BOAR_COUNT = 30;
+const BOT_RESPAWN = 30;
+const BOAR_RESPAWN = 90;
 const BOAR_AGGRO = 10;
-const BOAR_LEASH = 20;
-const BOAR_REACH = 1.6;
-const BOAR_RESPAWN_S = 60;
+const BOAR_LEASH = 45;
+const BOAR_REACH = 1.7;
+const CARCASS_REACH = 4;
+const CARCASS_CHUNK = 5;
+const MAX_HP: number = PLAYER.MAX_HP;
 
-const CARCASS_HIT_CLOTH = 4;
-const CARCASS_HIT_LEATHER = 6;
-const CARCASS_REACH = 3;
-const SAFE_MARGIN = 1;
+type BotWeapon = 'melee' | 'bow' | 'revolver' | 'ak' | 'rifle';
+const WEAPON_STAT: Record<BotWeapon, { range: number; cd: number; hit: number }> = {
+  melee: { range: 2.0, cd: 1.0, hit: 1 },
+  bow: { range: 25, cd: 2.0, hit: 0.5 },
+  revolver: { range: 20, cd: 1.0, hit: 0.55 },
+  ak: { range: 30, cd: 0.35, hit: 0.4 },
+  rifle: { range: 40, cd: 1.6, hit: 0.6 },
+};
+const MELEE_DMG = 12;
 
-// ───────────── Типы ─────────────
-export type LivingKind = 'player' | 'bot' | 'boar';
-
-interface Living {
-  id: EntityId;
-  pos: Vec3;
-  hp: number;
-  alive: boolean;
-  armor?: ArmorSlots;
-}
-
-export interface BotsWorld extends BuildWorld {
-  carcasses: Carcass[];
-  nodes: ResourceNode[];
-}
-
-export interface BotEnv extends BuildEnv {
-  mapHalf: number;
-  groundY(x: number, z: number): number;
-  isLand(x: number, z: number): boolean;
-  isBeach(x: number, z: number): boolean;
-  rng?: () => number;
-}
-
-export interface Attacker {
-  kind: LivingKind;
-  id: EntityId;
-}
-
-interface BoarBrain {
+interface BotBrain {
+  weapon: BotWeapon;
   atkCd: number;
   wanderT: number;
   wx: number;
   wz: number;
-  targetKind: 'player' | 'bot' | null;
-  targetId: EntityId | null;
-  respawnT: number;
+  stuck: number;
+  side: number;
+}
+interface BoarBrain {
+  wanderT: number;
+  wx: number;
+  wz: number;
+  stuck: number;
 }
 
-const boarBrains = new Map<EntityId, BoarBrain>();
+const botBrains = new Map<number, BotBrain>();
+const boarBrains = new Map<number, BoarBrain>();
+let rng: () => number = createRng(1337);
+let botCounter = 0;
+let curEnv: BotEnv | null = null;
 
-// ───────────── Утилиты ─────────────
-const rnd = (env: BotEnv): number => (env.rng ? env.rng() : Math.random());
+export function resetBotBrains(): void {
+  botBrains.clear();
+  boarBrains.clear();
+  botCounter = 0;
+  rng = createRng(1337);
+}
+
+function useEnv(env: BotEnv): void {
+  curEnv = env;
+}
+const ground = (x: number, z: number): number => (curEnv ? curEnv.groundY(x, z) : 0);
+
 const clamp = (v: number, a: number, b: number): number => Math.min(b, Math.max(a, v));
-const dist2 = (a: { x: number; z: number }, b: { x: number; z: number }): number =>
-  Math.hypot(a.x - b.x, a.z - b.z);
+const rint = (a: number, b: number): number => a + Math.floor(rng() * (b - a + 1));
+const stack = (id: ItemId, count: number): ItemStack => ({ id, count });
 
-function findLiving(world: BotsWorld, kind: LivingKind, id: EntityId): Living | undefined {
-  if (kind === 'player') {
-    const p = world.players.find((x) => x.id === id);
-    return p ? { id: p.id, pos: p.pos, hp: p.hp, alive: p.alive, armor: p.inventory.armor } : undefined;
+function ensure(world: BotsWorld): void {
+  world.players ??= [];
+  world.bots ??= [];
+  world.boars ??= [];
+  world.carcasses ??= [];
+  world.bags ??= [];
+  world.pieces ??= [];
+  world.doors ??= [];
+  world.pois ??= [];
+  world.nextId ??= 1;
+}
+
+// ───────────── Постройки: индекс и коллизии ─────────────
+type Box = [number, number, number, number, number, number];
+const idx = new Map<string, any[]>();
+const doorByPiece = new Map<number, any>();
+const baseCache = new Map<string, number>();
+
+function baseY(gx: number, gz: number): number {
+  const k = gx + ',' + gz;
+  let v = baseCache.get(k);
+  if (v === undefined) {
+    v = Math.round(Math.max(ground((gx + 0.5) * G, (gz + 0.5) * G), WL + 0.1) * 10) / 10;
+    baseCache.set(k, v);
   }
-  if (kind === 'bot') return world.bots.find((b) => b.id === id);
-  return world.boars.find((b) => b.id === id);
+  return v;
 }
 
-function syncLivingHp(world: BotsWorld, kind: LivingKind, id: EntityId, hp: number, alive: boolean): void {
-  if (kind === 'player') {
-    const p = world.players.find((x) => x.id === id);
-    if (p) {
-      p.hp = hp;
-      p.alive = alive;
+function buildIndex(world: BotsWorld): void {
+  idx.clear();
+  doorByPiece.clear();
+  for (const d of world.doors) doorByPiece.set(d.pieceId, d);
+  for (const p of world.pieces) {
+    const k = p.gx + ',' + p.gz;
+    let a = idx.get(k);
+    if (!a) {
+      a = [];
+      idx.set(k, a);
     }
-  } else if (kind === 'bot') {
-    const b = world.bots.find((x) => x.id === id);
-    if (b) {
-      b.hp = hp;
-      b.alive = alive;
-    }
-  } else {
-    const b = world.boars.find((x) => x.id === id);
-    if (b) {
-      b.hp = hp;
-      b.alive = alive;
-    }
+    a.push(p);
   }
 }
 
-// ───────────── Создание сущностей ─────────────
-function emptyArmor(): ArmorSlots {
-  return { head: null, body: null };
-}
-
-export function createBot(id: EntityId, name: string, pos: Vec3): BotEntity {
-  return {
-    id,
-    name,
-    pos: { x: pos.x, y: pos.y, z: pos.z },
-    yaw: 0,
-    hp: BOT.MAX_HP,
-    state: 'idle',
-    targetId: null,
-    spawnPos: { x: pos.x, z: pos.z },
-    weapon: null,
-    armor: emptyArmor(),
-    inventory: [],
-    level: 0,
-    alive: true,
-  };
-}
-
-export function createBoar(id: EntityId, pos: Vec3): BoarEntity {
-  return {
-    id,
-    pos: { x: pos.x, y: pos.y, z: pos.z },
-    yaw: 0,
-    hp: BOAR.MAX_HP,
-    alive: true,
-    targetId: null,
-    attackTimer: 0,
-  };
-}
-
-// ───────────── Инвентарь бота ─────────────
-export function botCount(bot: BotEntity, id: ItemId): number {
-  let n = 0;
-  for (const s of bot.inventory) if (s.id === id) n += s.count;
-  return n;
-}
-
-export function botHas(bot: BotEntity, id: ItemId): boolean {
-  return botCount(bot, id) > 0;
-}
-
-export function botAdd(bot: BotEntity, id: ItemId, amount: number, hp?: number): void {
-  if (amount <= 0) return;
-  if (hp === undefined) {
-    const s = bot.inventory.find((x) => x.id === id && x.hp === undefined);
-    if (s) {
-      s.count += amount;
-      return;
+function nearPieces(x: number, z: number): any[] {
+  const cx = Math.floor(x / G);
+  const cz = Math.floor(z / G);
+  const out: any[] = [];
+  for (let i = -1; i <= 1; i++) {
+    for (let j = -1; j <= 1; j++) {
+      const a = idx.get(cx + i + ',' + (cz + j));
+      if (a) for (const p of a) out.push(p);
     }
   }
-  bot.inventory.push(makeStack(id, amount, hp));
+  return out;
 }
 
-export function botSpend(bot: BotEntity, cost: Cost): boolean {
-  for (const [id, n] of Object.entries(cost)) {
-    if ((n ?? 0) > botCount(bot, id as ItemId)) return false;
+function pieceBoxes(p: any): Box[] {
+  const b = baseY(p.gx, p.gz) + (p.level | 0) * G;
+  const cx = (p.gx + 0.5) * G;
+  const cz = (p.gz + 0.5) * G;
+  const h = G / 2;
+  const t = 0.1;
+  if (p.kind === 'foundation') return [[cx - h, cx + h, b, b + SLAB, cz - h, cz + h]];
+  if (p.kind === 'roof') return [[cx - h, cx + h, b + H - SLAB, b + H, cz - h, cz + h]];
+  if (p.kind === 'wall' || p.kind === 'doorway') {
+    const alongX = (p.rot & 1) === 0;
+    const ex = p.gx * G;
+    const ez = p.gz * G;
+    const c = alongX ? cx : cz;
+    const mk = (a0: number, a1: number, y0: number, y1: number): Box =>
+      alongX ? [a0, a1, y0, y1, ez - t, ez + t] : [ex - t, ex + t, y0, y1, a0, a1];
+    if (p.kind === 'wall') return [mk(c - h, c + h, b, b + H)];
+    const d = doorByPiece.get(p.id);
+    if (d && !d.open) return [mk(c - h, c + h, b, b + H)];
+    return [mk(c - h, c - 0.6, b, b + H), mk(c + 0.6, c + h, b, b + H), mk(c - 0.6, c + 0.6, b + 2.2, b + H)];
   }
-  for (const [id, n] of Object.entries(cost)) {
-    let left = n ?? 0;
-    for (let i = bot.inventory.length - 1; i >= 0 && left > 0; i--) {
-      const s = bot.inventory[i]!;
-      if (s.id !== id) continue;
-      const take = Math.min(left, s.count);
-      s.count -= take;
-      left -= take;
-      if (s.count <= 0) bot.inventory.splice(i, 1);
+  return [];
+}
+
+function collides(x: number, y: number, z: number, r: number, height: number): boolean {
+  const lo = y + 0.35;
+  const hi = y + height;
+  for (const p of nearPieces(x, z)) {
+    for (const b of pieceBoxes(p)) {
+      if (x > b[0] - r && x < b[1] + r && z > b[4] - r && z < b[5] + r && lo < b[3] && hi > b[2]) return true;
     }
+  }
+  return false;
+}
+
+function solidAt(x: number, y: number, z: number): boolean {
+  for (const p of nearPieces(x, z)) {
+    for (const b of pieceBoxes(p)) {
+      if (x >= b[0] && x <= b[1] && y >= b[2] && y <= b[3] && z >= b[4] && z <= b[5]) return true;
+    }
+  }
+  return false;
+}
+
+function groundAt(x: number, z: number, py: number): number {
+  let best = ground(x, z);
+  const list = idx.get(Math.floor(x / G) + ',' + Math.floor(z / G));
+  if (!list) return best;
+  for (const p of list) {
+    const b = baseY(p.gx, p.gz) + (p.level | 0) * G;
+    let top = -Infinity;
+    if (p.kind === 'foundation') top = b + SLAB;
+    else if (p.kind === 'roof') top = b + H;
+    else if (p.kind === 'stairs') {
+      const lx = (x - p.gx * G) / G;
+      const lz = (z - p.gz * G) / G;
+      const r = p.rot & 3;
+      const u = r === 0 ? lz : r === 1 ? lx : r === 2 ? 1 - lz : 1 - lx;
+      top = b + SLAB + clamp(u, 0, 1) * (H - SLAB);
+    }
+    if (top <= py + 0.6 && top > best) best = top;
+  }
+  return best;
+}
+
+function hasLos(a: Vec3, b: Vec3): boolean {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const dz = b.z - a.z;
+  const d = Math.hypot(dx, dy, dz);
+  const n = Math.max(1, Math.ceil(d / 0.6));
+  for (let i = 1; i < n; i++) {
+    const t = i / n;
+    const x = a.x + dx * t;
+    const y = a.y + dy * t;
+    const z = a.z + dz * t;
+    if (y < ground(x, z)) return false;
+    if (solidAt(x, y, z)) return false;
   }
   return true;
 }
 
-function equipArmor(bot: BotEntity, id: ItemId): void {
-  if (id === 'leather_helmet' || id === 'iron_helmet') bot.armor.head = makeStack(id, 1);
-  else if (id === 'leather_chest' || id === 'iron_chest') bot.armor.body = makeStack(id, 1);
+// ───────────── Движение ─────────────
+function canStand(x: number, y: number, z: number, r: number, h: number): boolean {
+  const env = curEnv!;
+  if (Math.abs(x) > env.mapHalf - 2 || Math.abs(z) > env.mapHalf - 2) return false;
+  if (!env.isLand(x, z)) return false;
+  if (collides(x, y, z, r, h)) return false;
+  return groundAt(x, z, y) - y <= 0.6;
 }
 
-function withPlayerView<T>(bot: BotEntity, fn: (view: PlayerState) => T): T {
-  const backpack: (ItemStack | null)[] = bot.inventory.slice();
-  const view = {
-    id: bot.id,
-    pos: bot.pos,
-    alive: bot.alive,
-    hp: bot.hp,
-    inventory: { hotbar: [] as (ItemStack | null)[], backpack, armor: bot.armor, selected: 0 },
-  } as unknown as PlayerState;
-  const res = fn(view);
-  bot.inventory.length = 0;
-  for (const arr of [view.inventory.hotbar, view.inventory.backpack]) {
-    for (const s of arr) if (s && s.count > 0) bot.inventory.push(s);
+function stepEntity(e: { pos: Vec3 }, ux: number, uz: number, dist: number, r: number, h: number): number {
+  const p = e.pos;
+  const sx = p.x;
+  const sz = p.z;
+  const n = Math.max(1, Math.ceil(dist / 0.2));
+  const step = dist / n;
+  for (let i = 0; i < n; i++) {
+    if (canStand(p.x + ux * step, p.y, p.z, r, h)) p.x += ux * step;
+    if (canStand(p.x, p.y, p.z + uz * step, r, h)) p.z += uz * step;
+    p.y = groundAt(p.x, p.z, p.y);
   }
-  return res;
+  return Math.hypot(p.x - sx, p.z - sz);
 }
 
-// ───────────── Рецепты ─────────────
-function craftCost(id: ItemId): Cost | null {
-  const basic = CRAFT_RECIPES.find((r) => r.result === id);
-  if (basic) return basic.cost;
-  const learned = LEARN_RECIPES.find((r) => r.item === id);
-  return learned ? learned.craftCost : null;
+/** Шаг к точке. Возвращает пройденное расстояние. */
+function moveToward(
+  e: { pos: Vec3; yaw: number },
+  tx: number,
+  tz: number,
+  speed: number,
+  dt: number,
+  r: number,
+  h: number,
+  sideways = 0,
+): number {
+  const dx = tx - e.pos.x;
+  const dz = tz - e.pos.z;
+  const d = Math.hypot(dx, dz);
+  if (d < 0.05) return 0;
+  let ux = dx / d;
+  let uz = dz / d;
+  e.yaw = Math.atan2(ux, uz);
+  if (sideways !== 0) {
+    const px = -uz * sideways;
+    const pz = ux * sideways;
+    ux = px;
+    uz = pz;
+  }
+  return stepEntity(e, ux, uz, Math.min(speed * dt, d), r, h);
 }
 
-function learnScrapCost(id: ItemId): number {
-  const lr = LEARN_RECIPES.find((r) => r.item === id);
-  return lr ? lr.scrapCost : 0;
+function faceTo(e: { pos: Vec3; yaw: number }, tx: number, tz: number): void {
+  const dx = tx - e.pos.x;
+  const dz = tz - e.pos.z;
+  if (Math.hypot(dx, dz) > 0.01) e.yaw = Math.atan2(dx, dz);
 }
 
-// ───────────── Сейв-зона и движение ─────────────
-function ejectFromSafeZone(world: BotsWorld, e: { pos: Vec3 }): void {
-  for (const poi of world.pois) {
-    if (!poi.safeZone) continue;
-    const dx = e.pos.x - poi.pos.x;
-    const dz = e.pos.z - poi.pos.z;
-    const d = Math.hypot(dx, dz);
-    if (d > poi.flatRadius) continue;
-    const nx = d < 0.01 ? 1 : dx / d;
-    const nz = d < 0.01 ? 0 : dz / d;
-    e.pos.x = poi.pos.x + nx * (poi.flatRadius + SAFE_MARGIN);
-    e.pos.z = poi.pos.z + nz * (poi.flatRadius + SAFE_MARGIN);
+// ───────────── Утилиты сущностей ─────────────
+function makeArmor(head: ItemId | null, body: ItemId | null): Record<ArmorSlot, ItemId | null> {
+  const a: any = { head, body };
+  Object.defineProperty(a, 'helmet', { get: () => a.head, enumerable: false });
+  Object.defineProperty(a, 'chest', { get: () => a.body, enumerable: false });
+  return a as Record<ArmorSlot, ItemId | null>;
+}
+
+function findPlayer(world: BotsWorld, id: number | null): any | null {
+  if (id === null) return null;
+  return world.players.find((p) => p.id === id) ?? null;
+}
+
+function nearestPlayer(world: BotsWorld, pos: Vec3, maxD: number): any | null {
+  let best: any = null;
+  let bd = maxD;
+  for (const p of world.players) {
+    if (!p || p.alive === false) continue;
+    if (inSafeZone(world, p.pos.x, p.pos.z)) continue;
+    const d = Math.hypot(p.pos.x - pos.x, p.pos.z - pos.z);
+    if (d < bd && Math.abs(p.pos.y - pos.y) < 8) {
+      bd = d;
+      best = p;
+    }
+  }
+  return best;
+}
+
+function dropBag(world: BotsWorld, pos: Vec3, items: ItemStack[]): void {
+  if (!items.length) return;
+  const bag: LootBag = {
+    id: world.nextId++,
+    pos: { x: pos.x, y: pos.y, z: pos.z },
+    items,
+    ttl: WORLD.BAG_TTL,
+  };
+  world.bags.push(bag);
+}
+
+function spawnPoint(env: BotEnv, beach: boolean, minR = 0): Vec3 {
+  for (let i = 0; i < 60; i++) {
+    const p = beach ? randomBeachPoint(rng) : randomLandPoint(rng, 3, minR);
+    if (!env.isLand(p.x, p.z)) continue;
+    if (Math.abs(p.x) > env.mapHalf - 5 || Math.abs(p.z) > env.mapHalf - 5) continue;
+    if (inSafeZone({ pois: curPois } as any, p.x, p.z)) continue;
+    return { x: p.x, y: env.groundY(p.x, p.z), z: p.z };
+  }
+  const p = randomLandPoint(rng, 3, minR);
+  return { x: p.x, y: env.groundY(p.x, p.z), z: p.z };
+}
+let curPois: any[] = [];
+
+// ───────────── Боты ─────────────
+function weaponOf(bot: BotEntity): BotWeapon {
+  const s = bot.inventory.hotbar[0];
+  const id = s?.id;
+  if (id === 'bow' || id === 'revolver' || id === 'ak' || id === 'rifle') return id;
+  return 'melee';
+}
+
+function equipBot(bot: BotEntity): void {
+  const hotbar: (ItemStack | null)[] = Array(INVENTORY.HOTBAR_SLOTS).fill(null);
+  const backpack: (ItemStack | null)[] = Array(INVENTORY.BACKPACK_SLOTS).fill(null);
+  const r = rng();
+  const w: BotWeapon = r < 0.35 ? 'melee' : r < 0.55 ? 'bow' : r < 0.75 ? 'revolver' : r < 0.9 ? 'ak' : 'rifle';
+  if (w !== 'melee') hotbar[0] = stack(w as ItemId, 1);
+  const loot: [ItemId, number, number, number][] = [
+    ['wood', 10, 40, 0.7],
+    ['stone', 10, 30, 0.5],
+    ['cloth', 3, 10, 0.4],
+    ['leather', 2, 8, 0.3],
+    ['scrap', 3, 12, 0.3],
+    ['ammo', 6, 20, w === 'ak' || w === 'rifle' || w === 'revolver' ? 0.9 : 0],
+    ['arrow', 6, 16, w === 'bow' ? 0.9 : 0],
+  ];
+  let slot = 0;
+  for (const [id, lo, hi, ch] of loot) {
+    if (rng() < ch && slot < backpack.length) backpack[slot++] = stack(id, rint(lo, hi));
+  }
+  const pick = (leather: ItemId, iron: ItemId): ItemId | null => {
+    const q = rng();
+    return q < 0.1 ? iron : q < 0.4 ? leather : null;
+  };
+  const armor = makeArmor(pick('leather_helmet', 'iron_helmet'), pick('leather_chest', 'iron_chest'));
+  bot.armor = armor;
+  bot.inventory = { hotbar, backpack, armor, selected: 0 };
+}
+
+export function createBot(world: BotsWorld, env: BotEnv, pos?: Vec3, name?: string): BotEntity {
+  useEnv(env);
+  const p = pos ?? spawnPoint(env, false);
+  const n = ++botCounter;
+  const bot: BotEntity = {
+    id: world.nextId++,
+    name: name ?? 'Bot' + n,
+    pos: { x: p.x, y: p.y, z: p.z },
+    yaw: rng() * Math.PI * 2,
+    hp: BOT.MAX_HP,
+    alive: true,
+    armor: makeArmor(null, null),
+    inventory: { hotbar: [], backpack: [], armor: makeArmor(null, null), selected: 0 },
+    state: {
+      mode: 'idle',
+      targetId: null,
+      home: { x: p.x, z: p.z },
+      timer: 0,
+      aggro: BOT.AGGRO_MIN + rng() * (BOT.AGGRO_MAX - BOT.AGGRO_MIN),
+    },
+  };
+  equipBot(bot);
+  botBrains.set(bot.id, newBrain(bot));
+  return bot;
+}
+
+function newBrain(bot: BotEntity): BotBrain {
+  return {
+    weapon: weaponOf(bot),
+    atkCd: 1 + rng(),
+    wanderT: rng() * 3,
+    wx: bot.pos.x,
+    wz: bot.pos.z,
+    stuck: 0,
+    side: rng() < 0.5 ? -1 : 1,
+  };
+}
+
+function brainOf(bot: BotEntity): BotBrain {
+  let b = botBrains.get(bot.id);
+  if (!b) {
+    b = newBrain(bot);
+    botBrains.set(bot.id, b);
+  }
+  return b;
+}
+
+export function spawnBots(world: BotsWorld, env: BotEnv, count: number = BOT.COUNT): void {
+  ensure(world);
+  useEnv(env);
+  curPois = world.pois;
+  const beachN = Math.round(count * BOT.BEACH_SPAWN_SHARE);
+  for (let i = 0; i < count; i++) {
+    const p = spawnPoint(env, i < beachN);
+    world.bots.push(createBot(world, env, p));
   }
 }
 
-function tryMove(world: BotsWorld, env: BotEnv, e: { pos: Vec3 }, nx: number, nz: number): boolean {
-  const tries: [number, number][] = [[nx, nz], [nx, e.pos.z], [e.pos.x, nz]];
-  for (const [x, z] of tries) {
-    if (x === e.pos.x && z === e.pos.z) continue;
-    if (Math.abs(x) > env.mapHalf || Math.abs(z) > env.mapHalf) continue;
-    if (inSafeZone(world, x, z)) continue;
-    if (!env.isLand(x, z)) continue;
-    e.pos.x = x;
-    e.pos.z = z;
-    e.pos.y = env.groundY(x, z);
+function respawnBot(world: BotsWorld, env: BotEnv, bot: BotEntity): void {
+  const p = spawnPoint(env, rng() < BOT.BEACH_SPAWN_SHARE);
+  bot.pos.x = p.x;
+  bot.pos.y = p.y;
+  bot.pos.z = p.z;
+  bot.hp = BOT.MAX_HP;
+  bot.alive = true;
+  bot.respawnIn = undefined;
+  bot.state = {
+    mode: 'idle',
+    targetId: null,
+    home: { x: p.x, z: p.z },
+    timer: 0,
+    aggro: BOT.AGGRO_MIN + rng() * (BOT.AGGRO_MAX - BOT.AGGRO_MIN),
+  };
+  equipBot(bot);
+  botBrains.set(bot.id, newBrain(bot));
+}
+
+function botAttack(world: BotsWorld, bot: BotEntity, brain: BotBrain, target: any): void {
+  const w = brain.weapon;
+  const st = WEAPON_STAT[w];
+  brain.atkCd = st.cd;
+  if (rng() > st.hit) return;
+  let dmg = 0;
+  if (w === 'melee') dmg = MELEE_DMG;
+  else if (w === 'bow') dmg = BOW_DAMAGE;
+  else if (w === 'revolver') dmg = REVOLVER_DAMAGE;
+  else {
+    const zone: HitZone = rng() < 0.15 ? 'head' : 'body';
+    const tier = armorTierForZone(target.armor, zone);
+    dmg = GUN_DAMAGE[w][tier][zone === 'head' ? 0 : 1];
+  }
+  damageEntity(world, 'player', target.id, dmg, { kind: 'bot', id: bot.id });
+}
+
+function pickWander(e: { pos: Vec3 }, home: { x: number; z: number }, brain: { wanderT: number; wx: number; wz: number; stuck: number }, radius: number): void {
+  const a = rng() * Math.PI * 2;
+  const r = 3 + rng() * radius;
+  brain.wx = home.x + Math.cos(a) * r;
+  brain.wz = home.z + Math.sin(a) * r;
+  brain.wanderT = 4 + rng() * 6;
+  brain.stuck = 0;
+}
+
+export function updateBots(world: BotsWorld, env: BotEnv, dt: number): void {
+  ensure(world);
+  useEnv(env);
+  curPois = world.pois;
+  for (const bot of world.bots) {
+    if (!bot.alive) {
+      bot.respawnIn = (bot.respawnIn ?? BOT_RESPAWN) - dt;
+      if (bot.respawnIn <= 0) respawnBot(world, env, bot);
+      continue;
+    }
+    const brain = brainOf(bot);
+    const s = bot.state;
+    brain.atkCd -= dt;
+    brain.wanderT -= dt;
+    const inSafe = inSafeZone(world, bot.pos.x, bot.pos.z);
+    const home = s.home;
+    const homeD = Math.hypot(bot.pos.x - home.x, bot.pos.z - home.z);
+
+    // цель
+    let target = findPlayer(world, s.targetId);
+    if (target && (target.alive === false || inSafeZone(world, target.pos.x, target.pos.z))) target = null;
+    if (target && Math.hypot(target.pos.x - bot.pos.x, target.pos.z - bot.pos.z) > s.aggro * 2) target = null;
+    if (!target && s.mode !== 'return') target = nearestPlayer(world, bot.pos, s.aggro);
+    s.targetId = target ? target.id : null;
+
+    if (homeD > BOT.LEASH) {
+      s.mode = 'return';
+      s.targetId = null;
+      target = null;
+    }
+
+    const speed = BOT.SPEED;
+    if (s.mode === 'return') {
+      const moved = moveToward(bot, home.x, home.z, speed, dt, BOT_RADIUS, PLAYER.HEIGHT);
+      if (homeD < 4 || moved < speed * dt * 0.1) {
+        if (homeD < 4) {
+          s.mode = 'idle';
+          brain.wanderT = 1;
+        }
+      }
+      continue;
+    }
+
+    if (target) {
+      const tp = target.pos as Vec3;
+      const d = Math.hypot(tp.x - bot.pos.x, tp.z - bot.pos.z);
+      const st = WEAPON_STAT[brain.weapon];
+      const eye: Vec3 = { x: bot.pos.x, y: bot.pos.y + PLAYER.HEIGHT * 0.9, z: bot.pos.z };
+      const tgt: Vec3 = { x: tp.x, y: tp.y + PLAYER.HEIGHT * 0.7, z: tp.z };
+      const los = brain.weapon === 'melee' ? true : hasLos(eye, tgt);
+      if (d > st.range * 0.9 || !los) {
+        s.mode = 'chase';
+        const moved = moveToward(bot, tp.x, tp.z, speed, dt, BOT_RADIUS, PLAYER.HEIGHT, brain.stuck > 0.5 ? brain.side : 0);
+        if (moved < speed * dt * 0.3) brain.stuck += dt;
+        else brain.stuck = Math.max(0, brain.stuck - dt);
+        if (brain.stuck > 2) {
+          brain.stuck = 0;
+          brain.side = -brain.side;
+        }
+      } else {
+        s.mode = 'attack';
+        faceTo(bot, tp.x, tp.z);
+        if (brain.atkCd <= 0 && !inSafe) botAttack(world, bot, brain, target);
+      }
+      continue;
+    }
+
+    // блуждание
+    if (brain.wanderT <= 0) {
+      if (s.mode === 'wander') {
+        s.mode = 'idle';
+        brain.wanderT = 1 + rng() * 3;
+      } else {
+        pickWander(bot, home, brain, 15);
+        s.mode = 'wander';
+      }
+    }
+    if (s.mode === 'wander') {
+      const moved = moveToward(bot, brain.wx, brain.wz, speed * 0.5, dt, BOT_RADIUS, PLAYER.HEIGHT);
+      const d = Math.hypot(brain.wx - bot.pos.x, brain.wz - bot.pos.z);
+      if (moved < speed * 0.5 * dt * 0.3) brain.stuck += dt;
+      if (d < 1 || brain.stuck > 1) {
+        s.mode = 'idle';
+        brain.wanderT = 1 + rng() * 3;
+        brain.stuck = 0;
+      }
+    }
+  }
+}
+
+// ───────────── Кабаны, туши ─────────────
+export function createBoar(world: BotsWorld, env: BotEnv, pos?: Vec3): BoarEntity {
+  useEnv(env);
+  const p = pos ?? spawnPoint(env, false, 100);
+  const boar: BoarEntity = {
+    id: world.nextId++,
+    pos: { x: p.x, y: p.y, z: p.z },
+    yaw: rng() * Math.PI * 2,
+    hp: BOAR.MAX_HP,
+    alive: true,
+    home: { x: p.x, z: p.z },
+    targetId: null,
+    attackCd: 0,
+  };
+  boarBrains.set(boar.id, { wanderT: rng() * 4, wx: p.x, wz: p.z, stuck: 0 });
+  return boar;
+}
+
+export function spawnBoars(world: BotsWorld, env: BotEnv, count: number = BOAR_COUNT): void {
+  ensure(world);
+  useEnv(env);
+  curPois = world.pois;
+  for (let i = 0; i < count; i++) {
+    world.boars.push(createBoar(world, env, spawnPoint(env, false, 100)));
+  }
+}
+
+function respawnBoar(world: BotsWorld, env: BotEnv, boar: BoarEntity): void {
+  const p = spawnPoint(env, false, 100);
+  boar.pos.x = p.x;
+  boar.pos.y = p.y;
+  boar.pos.z = p.z;
+  boar.home = { x: p.x, z: p.z };
+  boar.hp = BOAR.MAX_HP;
+  boar.alive = true;
+  boar.targetId = null;
+  boar.attackCd = 0;
+  boar.respawnIn = undefined;
+  boarBrains.set(boar.id, { wanderT: rng() * 4, wx: p.x, wz: p.z, stuck: 0 });
+}
+
+export function updateBoars(world: BotsWorld, env: BotEnv, dt: number): void {
+  ensure(world);
+  useEnv(env);
+  curPois = world.pois;
+  for (const boar of world.boars) {
+    if (!boar.alive) {
+      boar.respawnIn = (boar.respawnIn ?? BOAR_RESPAWN) - dt;
+      if (boar.respawnIn <= 0) respawnBoar(world, env, boar);
+      continue;
+    }
+    let brain = boarBrains.get(boar.id);
+    if (!brain) {
+      brain = { wanderT: rng() * 4, wx: boar.pos.x, wz: boar.pos.z, stuck: 0 };
+      boarBrains.set(boar.id, brain);
+    }
+    boar.attackCd = Math.max(0, boar.attackCd - dt);
+    brain.wanderT -= dt;
+
+    let target = findPlayer(world, boar.targetId);
+    if (target && (target.alive === false || inSafeZone(world, target.pos.x, target.pos.z))) target = null;
+    if (target && Math.hypot(target.pos.x - boar.home.x, target.pos.z - boar.home.z) > BOAR_LEASH) target = null;
+    if (!target) target = nearestPlayer(world, boar.pos, BOAR_AGGRO);
+    if (target && Math.hypot(target.pos.x - boar.home.x, target.pos.z - boar.home.z) > BOAR_LEASH) target = null;
+    boar.targetId = target ? target.id : null;
+
+    if (target) {
+      const tp = target.pos as Vec3;
+      const d = Math.hypot(tp.x - boar.pos.x, tp.z - boar.pos.z);
+      if (d > BOAR_REACH) {
+        const moved = moveToward(boar, tp.x, tp.z, BOAR.SPEED, dt, BOAR_RADIUS, BOAR_HEIGHT, brain.stuck > 0.5 ? 1 : 0);
+        if (moved < BOAR.SPEED * dt * 0.3) brain.stuck += dt;
+        else brain.stuck = 0;
+        if (brain.stuck > 2) brain.stuck = 0;
+      } else {
+        faceTo(boar, tp.x, tp.z);
+        if (boar.attackCd <= 0 && Math.abs(tp.y - boar.pos.y) < 2) {
+          boar.attackCd = BOAR.ATTACK_INTERVAL;
+          damageEntity(world, 'player', target.id, BOAR.DAMAGE, { kind: 'boar', id: boar.id });
+        }
+      }
+      continue;
+    }
+
+    if (brain.wanderT <= 0) {
+      pickWander(boar, boar.home, brain, 20);
+    }
+    const d = Math.hypot(brain.wx - boar.pos.x, brain.wz - boar.pos.z);
+    if (d > 1) {
+      const moved = moveToward(boar, brain.wx, brain.wz, 1.8, dt, BOAR_RADIUS, BOAR_HEIGHT);
+      if (moved < 1.8 * dt * 0.3) brain.stuck += dt;
+      if (brain.stuck > 1) {
+        brain.wanderT = 0;
+        brain.wx = boar.pos.x;
+        brain.wz = boar.pos.z;
+        brain.stuck = 0;
+      }
+    }
+  }
+}
+
+export function updateCarcasses(world: BotsWorld, dt: number): void {
+  ensure(world);
+  for (let i = world.carcasses.length - 1; i >= 0; i--) {
+    const c = world.carcasses[i]!;
+    c.ttl -= dt;
+    if (c.ttl <= 0 || (c.clothLeft <= 0 && c.leatherLeft <= 0)) world.carcasses.splice(i, 1);
+  }
+}
+
+export function harvestCarcass(
+  world: BotsWorld,
+  player: any,
+  carcassId: EntityId,
+): { ok: boolean; error?: string; cloth?: number; leather?: number } {
+  ensure(world);
+  if (!player || player.alive === false) return { ok: false, error: 'Вы мертвы' };
+  const c = world.carcasses.find((q) => q.id === carcassId);
+  if (!c) return { ok: false, error: 'Туша не найдена' };
+  if (Math.hypot(c.pos.x - player.pos.x, c.pos.z - player.pos.z) > CARCASS_REACH) {
+    return { ok: false, error: 'Слишком далеко' };
+  }
+  const cloth = Math.min(CARCASS_CHUNK, c.clothLeft);
+  const leather = Math.min(CARCASS_CHUNK, c.leatherLeft);
+  if (cloth <= 0 && leather <= 0) {
+    const i = world.carcasses.indexOf(c);
+    if (i >= 0) world.carcasses.splice(i, 1);
+    return { ok: false, error: 'Туша пуста' };
+  }
+  c.clothLeft -= cloth;
+  c.leatherLeft -= leather;
+  if (cloth > 0) (addItemOrDrop as any)(world, player, stack('cloth', cloth));
+  if (leather > 0) (addItemOrDrop as any)(world, player, stack('leather', leather));
+  if (c.clothLeft <= 0 && c.leatherLeft <= 0) {
+    const i = world.carcasses.indexOf(c);
+    if (i >= 0) world.carcasses.splice(i, 1);
+  }
+  return { ok: true, cloth, leather };
+}
+
+// ───────────── Урон ─────────────
+function killEntity(world: BotsWorld, kind: 'player' | 'bot' | 'boar', ent: any, attacker: DamageSource): void {
+  ent.hp = 0;
+  ent.alive = false;
+  if (kind === 'bot') {
+    ent.respawnIn = BOT_RESPAWN;
+    ent.state.targetId = null;
+    const stacks: ItemStack[] = [];
+    const inv = ent.inventory;
+    for (const arr of [inv.hotbar, inv.backpack] as (ItemStack | null)[][]) {
+      for (let i = 0; i < arr.length; i++) {
+        if (arr[i]) stacks.push(arr[i]!);
+        arr[i] = null;
+      }
+    }
+    for (const k of ['head', 'body'] as ArmorSlot[]) {
+      const id = ent.armor[k] as ItemId | null;
+      if (id) stacks.push(stack(id, 1));
+      ent.armor[k] = null;
+    }
+    dropBag(world, ent.pos, stacks);
+  } else if (kind === 'boar') {
+    ent.respawnIn = BOAR_RESPAWN;
+    ent.targetId = null;
+    world.carcasses.push({
+      id: world.nextId++,
+      pos: { x: ent.pos.x, y: ent.pos.y, z: ent.pos.z },
+      clothLeft: BOAR.CARCASS_CLOTH,
+      leatherLeft: BOAR.CARCASS_LEATHER,
+      ttl: BOAR.CARCASS_TTL,
+    });
+  }
+  if (attacker.kind === 'player' && kind !== 'boar') {
+    const killer = findPlayer(world, attacker.id);
+    if (killer && killer.alive !== false) killer.hp = Math.min(MAX_HP, killer.hp + PLAYER.KILL_HEAL);
+  }
+}
+
+/** Наносит урон. Возвращает true, если цель погибла. */
+export function damageEntity(
+  world: BotsWorld,
+  kind: 'player' | 'bot' | 'boar',
+  id: EntityId,
+  amount: number,
+  attacker: DamageSource,
+): boolean {
+  ensure(world);
+  const list: any[] = kind === 'player' ? world.players : kind === 'bot' ? world.bots : world.boars;
+  const ent = list.find((e) => e.id === id);
+  if (!ent || ent.alive === false || !(amount > 0)) return false;
+  if (kind === 'player' && inSafeZone(world, ent.pos.x, ent.pos.z)) return false;
+
+  ent.hp -= amount;
+
+  if (attacker.kind === 'player') {
+    if (kind === 'bot') {
+      ent.state.targetId = attacker.id;
+      ent.state.mode = 'chase';
+      ent.state.aggro = Math.max(ent.state.aggro, BOT.AGGRO_MAX + 10);
+    } else if (kind === 'boar') {
+      ent.targetId = attacker.id;
+    }
+  }
+
+  if (ent.hp <= 0) {
+    killEntity(world, kind, ent, attacker);
     return true;
   }
   return false;
 }
 
-function stepToward(
-  world: BotsWorld,
-  env: BotEnv,
-  e: { pos: Vec3; yaw?: number },
-  tx: number,
-  tz: number,
-  speed: number,
-  dt: number,
-): boolean {
-  const dx = tx - e.pos.x;
-  const dz = tz - e.pos.z;
-  const d = Math.hypot(dx, dz);
-  if (d < 1e-4) return true;
-  const step = Math.min(d, speed * dt);
-  const moved = tryMove(world, env, e, e.pos.x + (dx / d) * step, e.pos.z + (dz / d) * step);
-  if ('yaw' in e) e.yaw = Math.atan2(dx, dz);
-  return moved;
-}
-
-function randomPoint(
-  world: BotsWorld,
-  env: BotEnv,
-  mode: 'beach' | 'land' | 'any',
-  avoid: Vec3[],
-  minSep: number,
-): Vec3 {
-  let last: Vec3 | null = null;
-  const R = env.mapHalf * 0.95;
-  for (let i = 0; i < 300; i++) {
-    const x = (rnd(env) * 2 - 1) * R;
-    const z = (rnd(env) * 2 - 1) * R;
-    if (!env.isLand(x, z)) continue;
-    if (inSafeZone(world, x, z)) continue;
-    const beach = env.isBeach(x, z);
-    if (mode === 'beach' && !beach) continue;
-    if (mode === 'land' && beach) continue;
-    const p: Vec3 = { x, y: env.groundY(x, z), z };
-    last = p;
-    if (avoid.every((a) => dist2(a, p) >= minSep)) return p;
-  }
-  return last ?? { x: 0, y: env.groundY(0, 0), z: 0 };
-}
-
-// ───────────── Урон, смерть, награда ─────────────
-function spawnCarcass(world: BotsWorld, pos: Vec3): void {
-  world.carcasses.push({
-    id: world.nextId++,
-    pos: { x: pos.x, y: pos.y, z: pos.z },
-    clothLeft: BOAR.CARCASS_CLOTH,
-    leatherLeft: BOAR.CARCASS_LEATHER,
-    ttl: BOAR.CARCASS_TTL,
-  });
-}
-
-function rewardKill(world: BotsWorld, killer: Attacker, victimKind: LivingKind): void {
-  if (killer.kind === 'boar' || victimKind === 'boar') return;
-  const k = findLiving(world, killer.kind, killer.id);
-  if (!k || !k.alive || k.hp <= 0) return;
-  syncLivingHp(world, killer.kind, killer.id, Math.min(PLAYER.MAX_HP, k.hp + PLAYER.KILL_HEAL), true);
-}
-
-export function damageEntity(
-  world: BotsWorld,
-  kind: LivingKind,
-  id: EntityId,
-  amount: number,
-  attacker: Attacker,
-): boolean {
-  if (!(amount > 0)) return false;
-  const e = findLiving(world, kind, id);
-  if (!e || !e.alive) return false;
-  const nextHp = e.hp - amount;
-  if (nextHp > 0) {
-    syncLivingHp(world, kind, id, nextHp, true);
-    return false;
-  }
-  syncLivingHp(world, kind, id, 0, false);
-
-  if (kind === 'boar') {
-    spawnCarcass(world, e.pos);
-    const bb = boarBrain(id);
-    bb.respawnT = BOAR_RESPAWN_S;
-    bb.targetId = null;
-    bb.targetKind = null;
-} else if (kind === 'bot') {
-const bot = world.bots.find((b) => b.id === id);
-if (bot) {
-const loot = bot.inventory.splice(0, bot.inventory.length);
-if (bot.armor.head) loot.push(bot.armor.head);
-if (bot.armor.body) loot.push(bot.armor.body);
-dropStacks(world, bot.pos, loot);
-bot.armor = emptyArmor();
-bot.state = 'dead';
-}
-}
-rewardKill(world, attacker, kind);
-return true;
-}
 export function applyExplosionEvents(
-world: BotsWorld,
-events: { targetKind: string; targetId: EntityId; amount: number }[],
-owner: Attacker,
+  world: BotsWorld,
+  events: any[] | undefined,
+  owner: { kind: 'player'; id: EntityId },
 ): void {
-for (const ev of events) {
-if (ev.targetKind === 'player' || ev.targetKind === 'bot' || ev.targetKind === 'boar') {
-damageEntity(world, ev.targetKind, ev.targetId, ev.amount, owner);
-}
-}
-}
-// ───────────── Туши и кабаны ─────────────
-export function updateCarcasses(world: BotsWorld, dt: number): void {
-for (let i = world.carcasses.length - 1; i >= 0; i--) {
-const c = world.carcasses[i]!;
-c.ttl -= dt;
-if (c.ttl <= 0 || (c.clothLeft <= 0 && c.leatherLeft <= 0)) world.carcasses.splice(i, 1);
-}
-}
-export function harvestCarcass(
-world: BotsWorld,
-who: PlayerState | BotEntity,
-carcassId: EntityId,
-): ActionResult {
-if (!who.alive) return { ok: false, reason: 'dead' };
-const c = world.carcasses.find((x) => x.id === carcassId);
-if (!c) return { ok: false, reason: 'no carcass' };
-if (dist2(who.pos, c.pos) > CARCASS_REACH) return { ok: false, reason: 'too far' };
-const cloth = Math.min(c.clothLeft, CARCASS_HIT_CLOTH);
-const leather = Math.min(c.leatherLeft, CARCASS_HIT_LEATHER);
-if (cloth <= 0 && leather <= 0) {
-world.carcasses.splice(world.carcasses.indexOf(c), 1);
-return { ok: false, reason: 'empty' };
-}
-c.clothLeft -= cloth;
-c.leatherLeft -= leather;
-const isBot = world.bots.some((b) => b.id === who.id);
-const give = (id: ItemId, n: number): void => {
-if (n <= 0) return;
-if (isBot) botAdd(who as BotEntity, id, n);
-else addItemOrDrop(world, who as PlayerState, makeStack(id, n));
-};
-give('cloth', cloth);
-give('leather', leather);
-if (c.clothLeft <= 0 && c.leatherLeft <= 0) world.carcasses.splice(world.carcasses.indexOf(c), 1);
-return { ok: true };
-}
-function boarBrain(id: EntityId): BoarBrain {
-let b = boarBrains.get(id);
-if (!b) {
-b = { atkCd: 0, wanderT: 0, wx: 0, wz: 0, targetKind: null, targetId: null, respawnT: 0 };
-boarBrains.set(id, b);
-}
-return b;
-}
-export function spawnBoars(world: BotsWorld, env: BotEnv): void {
-const taken: Vec3[] = world.boars.map((b) => b.pos);
-while (world.boars.filter((b) => b.alive).length < BOAR_COUNT) {
-const pos = randomPoint(world, env, 'land', taken, 30);
-const boar = createBoar(world.nextId++, pos);
-world.boars.push(boar);
-boarBrain(boar.id);
-taken.push(pos);
-}
-}
-function respawnBoar(world: BotsWorld, env: BotEnv, boar: BoarEntity, brain: BoarBrain): void {
-const fresh = createBoar(boar.id, randomPoint(world, env, 'land', world.boars.map((b) => b.pos), 20));
-boar.pos = fresh.pos;
-boar.hp = fresh.hp;
-boar.alive = true;
-brain.atkCd = 0;
-brain.targetId = null;
-brain.targetKind = null;
-}
-function nearestPrey(
-world: BotsWorld,
-from: Vec3,
-radius: number,
-selfBotId?: EntityId,
-): { kind: 'player' | 'bot'; ent: Living; d: number } | null {
-let best: { kind: 'player' | 'bot'; ent: Living; d: number } | null = null;
-const consider = (kind: 'player' | 'bot', e: Living): void => {
-if (!e.alive) return;
-if (kind === 'bot' && e.id === selfBotId) return;
-if (inSafeZone(world, e.pos.x, e.pos.z)) return;
-const d = dist2(from, e.pos);
-if (d <= radius && (!best || d < best.d)) best = { kind, ent: e, d };
-};
-for (const p of world.players) {
-consider('player', { id: p.id, pos: p.pos, hp: p.hp, alive: p.alive, armor: p.inventory.armor });
-}
-for (const b of world.bots) consider('bot', b);
-return best;
-}
-export function updateBoars(world: BotsWorld, env: BotEnv, dt: number): void {
-for (const boar of world.boars) {
-const br = boarBrain(boar.id);
-if (!boar.alive) {
-br.respawnT -= dt;
-if (br.respawnT <= 0) respawnBoar(world, env, boar, br);
-continue;
-}
-br.atkCd = Math.max(0, br.atkCd - dt);
-ejectFromSafeZone(world, boar);
-let target: { kind: 'player' | 'bot'; ent: Living } | null = null;
-if (br.targetId !== null && br.targetKind) {
-const t = findLiving(world, br.targetKind, br.targetId);
-if (t && t.alive && !inSafeZone(world, t.pos.x, t.pos.z) && dist2(boar.pos, t.pos) <= BOAR_LEASH) {
-target = { kind: br.targetKind, ent: t };
-}
-}
-if (!target) {
-const n = nearestPrey(world, boar.pos, BOAR_AGGRO);
-if (n) target = { kind: n.kind, ent: n.ent };
-}
-br.targetKind = target ? target.kind : null;
-br.targetId = target ? target.ent.id : null;
-if (target) {
-const d = dist2(boar.pos, target.ent.pos);
-if (d > BOAR_REACH) {
-stepToward(world, env, boar, target.ent.pos.x, target.ent.pos.z, BOAR.SPEED, dt);
-} else if (br.atkCd <= 0) {
-br.atkCd = BOAR.ATTACK_INTERVAL;
-damageEntity(world, target.kind, target.ent.id, BOAR.DAMAGE, { kind: 'boar', id: boar.id });
-}
-continue;
-}
-br.wanderT -= dt;
-if (br.wanderT <= 0) {
-br.wanderT = 3 + rnd(env) * 5;
-const a = rnd(env) * Math.PI * 2;
-const r = 5 + rnd(env) * 15;
-br.wx = boar.pos.x + Math.cos(a) * r;
-br.wz = boar.pos.z + Math.sin(a) * r;
-}
-if (!stepToward(world, env, boar, br.wx, br.wz, BOAR.SPEED * 0.4, dt)) br.wanderT = 0;
-}
-}
-// ───────────── Боты: мозг ─────────────
-type BotTarget = { kind: LivingKind; ent: Living; d: number };
-
-interface BotBrain {
-  aggroR: number;
-  targetKind: LivingKind | null;
-  targetId: EntityId | null;
-  fireCd: number;
-  rocketCd: number;
-  aimT: number;
-  wanderT: number;
-  wx: number;
-  wz: number;
-  stuckT: number;
-  actCd: number;
-  harvestCd: number;
-  craftCd: number;
-  baseGx: number;
-  baseGz: number;
-  hasBase: boolean;
-  buildStep: number;
-  buildFails: number;
-  doorDone: boolean;
-  upgradesDone: boolean;
-  badNodeId: EntityId | null;
-  badNodeT: number;
-  respawnT: number;
-  crafted: Set<ItemId>;
-  learned: Set<ItemId>;
-}
-
-const botBrains = new Map<EntityId, BotBrain>();
-
-function newBrain(env: BotEnv): BotBrain {
-  return {
-    aggroR: BOT.AGGRO_MIN + rnd(env) * (BOT.AGGRO_MAX - BOT.AGGRO_MIN),
-    targetKind: null,
-    targetId: null,
-    fireCd: 0,
-    rocketCd: 0,
-    aimT: 0,
-    wanderT: 0,
-    wx: 0,
-    wz: 0,
-    stuckT: 0,
-    actCd: 0,
-    harvestCd: 0,
-    craftCd: 0,
-    baseGx: 0,
-    baseGz: 0,
-    hasBase: false,
-    buildStep: 0,
-    buildFails: 0,
-    doorDone: false,
-    upgradesDone: false,
-    badNodeId: null,
-    badNodeT: 0,
-    respawnT: 0,
-    crafted: new Set<ItemId>(),
-    learned: new Set<ItemId>(),
-  };
-}
-
-export function resetBotBrains(): void {
-  botBrains.clear();
-  boarBrains.clear();
-}
-
-// ───────────── Спавн ботов ─────────────
-export function spawnBots(world: BotsWorld, env: BotEnv): void {
-  const taken: Vec3[] = world.bots.map((b) => b.pos);
-  for (let i = world.bots.length; i < BOT.COUNT; i++) {
-    const mode = i < BOT_BEACH_COUNT ? 'beach' : 'land';
-    const pos = randomPoint(world, env, mode, taken, BOT_MIN_SEPARATION);
-    const bot = createBot(world.nextId++, `Bot${i + 1}`, pos);
-    world.bots.push(bot);
-    botBrains.set(bot.id, newBrain(env));
-    taken.push(pos);
+  if (!events) return;
+  for (const ev of events) {
+    const kind = (ev.kind ?? ev.targetKind) as 'player' | 'bot' | 'boar' | undefined;
+    const id = (ev.id ?? ev.targetId) as number | undefined;
+    const amount = Number(ev.amount ?? ev.damage);
+    if (!kind || id === undefined || !(amount > 0)) continue;
+    damageEntity(world, kind, id, amount, owner);
   }
 }
 
-function respawnBot(world: BotsWorld, env: BotEnv, bot: BotEntity, br: BotBrain): void {
-  const mode = rnd(env) < BOT.BEACH_SPAWN_SHARE ? 'beach' : 'land';
-  const pos = randomPoint(
-    world,
-    env,
-    mode,
-    world.bots.filter((b) => b.alive).map((b) => b.pos),
-    BOT_MIN_SEPARATION,
-  );
-  bot.pos.x = pos.x;
-  bot.pos.y = pos.y;
-  bot.pos.z = pos.z;
-  bot.hp = BOT.MAX_HP;
-  bot.state = 'idle';
-  bot.targetId = null;
-  bot.spawnPos = { x: pos.x, z: pos.z };
-  bot.weapon = null;
-  bot.alive = true;
-  bot.inventory.length = 0;
-  bot.armor = emptyArmor();
-  const fresh = newBrain(env);
-  fresh.aggroR = br.aggroR;
-  botBrains.set(bot.id, fresh);
-}
-
-// ───────────── Оружие ─────────────
-type BotWeapon = WeaponId | 'melee';
-
-const WEAPON_STATS: Record<BotWeapon, { range: number; cd: number; pref: number }> = {
-  rocket_launcher: { range: 45, cd: 0, pref: 25 },
-  ak: { range: 40, cd: 0.12, pref: 20 },
-  rifle: { range: 60, cd: 1.1, pref: 35 },
-  revolver: { range: 28, cd: 0.5, pref: 14 },
-  bow: { range: 32, cd: 1.0, pref: 16 },
-  melee: { range: 2.2, cd: 0.6, pref: 1.5 },
-};
-
-const MELEE_DAMAGE = 15;
-const HEAD_CHANCE = 0.18;
-
-function owns(bot: BotEntity, w: BotWeapon): boolean {
-  return w === 'melee' || botHas(bot, w);
-}
-
-function chooseWeapon(bot: BotEntity, d: number): BotWeapon {
-  const safeRocket = d >= EXPLOSION.SPLASH_RADIUS + 1.5 && d <= WEAPON_STATS.rocket_launcher.range;
-  if (owns(bot, 'rocket_launcher') && safeRocket) return 'rocket_launcher';
-  if (owns(bot, 'rifle') && d > 25 && d <= WEAPON_STATS.rifle.range) return 'rifle';
-  if (owns(bot, 'ak') && d <= WEAPON_STATS.ak.range) return 'ak';
-  if (owns(bot, 'rifle') && d <= WEAPON_STATS.rifle.range) return 'rifle';
-  if (owns(bot, 'revolver') && d <= WEAPON_STATS.revolver.range) return 'revolver';
-  if (owns(bot, 'bow') && d <= WEAPON_STATS.bow.range) return 'bow';
-  return 'melee';
-}
-
-function resolveShot(world: BotsWorld, env: BotEnv, bot: BotEntity, weapon: BotWeapon, t: BotTarget): void {
-  const acc = weapon === 'melee' ? 1 : clamp(0.8 - t.d * 0.012, 0.2, 0.8);
-  if (rnd(env) > acc) return;
-  const zone: 'head' | 'body' = rnd(env) < HEAD_CHANCE ? 'head' : 'body';
-  let amount = 0;
-  if (weapon === 'ak' || weapon === 'rifle') {
-    const tier = t.kind === 'boar' || !t.ent.armor ? 'none' : armorTierForZone(t.ent.armor, zone);
-    amount = GUN_DAMAGE[weapon][tier][zone === 'head' ? 0 : 1];
-  } else if (weapon === 'bow') {
-    amount = BOW_DAMAGE;
-  } else if (weapon === 'revolver') {
-    amount = REVOLVER_DAMAGE;
-  } else {
-    amount = MELEE_DAMAGE;
-  }
-  damageEntity(world, t.kind, t.ent.id, amount, { kind: 'bot', id: bot.id });
-}
-
-function fireRocket(world: BotsWorld, env: BotEnv, bot: BotEntity, br: BotBrain, t: BotTarget): void {
-  const height = t.kind === 'boar' ? 0.9 : PLAYER.HEIGHT;
-  const chest: Vec3 = { x: t.ent.pos.x, y: t.ent.pos.y + height / 2, z: t.ent.pos.z };
-  if (rnd(env) > 0.75) {
-    chest.x += (rnd(env) * 2 - 1) * 1.5;
-    chest.z += (rnd(env) * 2 - 1) * 1.5;
-  }
-  if (inSafeZone(world, chest.x, chest.z)) return;
-  const muzzle: Vec3 = { x: bot.pos.x, y: bot.pos.y + PLAYER.HEIGHT * 0.8, z: bot.pos.z };
-  const dx = chest.x - muzzle.x;
-  const dy = chest.y - muzzle.y;
-  const dz = chest.z - muzzle.z;
-  const l = Math.hypot(dx, dy, dz) || 1;
-  const dir: Vec3 = { x: dx / l, y: dy / l, z: dz / l };
-  const res = explode(world, chest, bot.id, dir);
-  applyExplosionEvents(world, res.events, { kind: 'bot', id: bot.id });
-  br.rocketCd = LAUNCHER.RELOAD_TIME;
-  br.aimT = 0;
-}
-
-// ───────────── Восприятие ─────────────
-function acquireTarget(world: BotsWorld, bot: BotEntity, br: BotBrain): BotTarget | null {
-  if (br.targetId !== null && br.targetKind) {
-    const e = findLiving(world, br.targetKind, br.targetId);
-    if (e && e.alive && !inSafeZone(world, e.pos.x, e.pos.z)) {
-      const d = dist2(bot.pos, e.pos);
-      if (d <= LEASH) return { kind: br.targetKind, ent: e, d };
-    }
-    br.targetId = null;
-    br.targetKind = null;
-  }
-  const n = nearestPrey(world, bot.pos, br.aggroR, bot.id);
-  if (n) {
-    br.targetKind = n.kind;
-    br.targetId = n.ent.id;
-    return { kind: n.kind, ent: n.ent, d: n.d };
-  }
-  let best: BotTarget | null = null;
-  for (const b of world.boars) {
-    if (!b.alive) continue;
-    const d = dist2(bot.pos, b.pos);
-    if (d <= 8 && (!best || d < best.d)) best = { kind: 'boar', ent: b, d };
-  }
-  if (best) {
-    br.targetKind = 'boar';
-    br.targetId = best.ent.id;
-  }
-  return best;
-}
-
-// ───────────── Бой ─────────────
-function combat(world: BotsWorld, env: BotEnv, bot: BotEntity, br: BotBrain, t: BotTarget, dt: number): void {
-  const weapon = chooseWeapon(bot, t.d);
-  bot.weapon = weapon === 'melee' ? null : weapon;
-  const st = WEAPON_STATS[weapon];
-  if (weapon !== 'rocket_launcher') br.aimT = 0;
-
-  if (t.d > st.pref + 3) {
-    stepToward(world, env, bot, t.ent.pos.x, t.ent.pos.z, BOT.SPEED, dt);
-  } else if (t.d < st.pref - 3 && weapon !== 'melee') {
-    const ax = bot.pos.x + (bot.pos.x - t.ent.pos.x);
-    const az = bot.pos.z + (bot.pos.z - t.ent.pos.z);
-    stepToward(world, env, bot, ax, az, BOT.SPEED, dt);
-  }
-
-  if (t.d > st.range) return;
-
-  if (weapon === 'rocket_launcher') {
-    if (br.rocketCd > 0) return;
-    br.aimT += dt;
-    if (br.aimT >= LAUNCHER.CHECK_TIME) fireRocket(world, env, bot, br, t);
-    return;
-  }
-  if (br.fireCd > 0) return;
-  br.fireCd = st.cd;
-  resolveShot(world, env, bot, weapon, t);
-}
-
-// ───────────── Развитие: стройка / крафт / броня / стволы ─────────────
-const BUILD_PLAN: { kind: BuildKind; rot: number }[] = [
-  { kind: 'foundation', rot: 0 },
-  { kind: 'wall', rot: 0 },
-  { kind: 'wall', rot: 1 },
-  { kind: 'wall', rot: 2 },
-  { kind: 'doorway', rot: 3 },
-  { kind: 'roof', rot: 0 },
-];
-
-const CRAFT_ORDER: ItemId[] = [
-  'bow',
-  'leather_helmet',
-  'leather_chest',
-  'revolver',
-  'iron_helmet',
-  'iron_chest',
-  'ak',
-  'rifle',
-  'rocket_launcher',
-];
-
-const ARMOR_IDS = new Set<ItemId>([
-  'leather_helmet',
-  'leather_chest',
-  'iron_helmet',
-  'iron_chest',
-]);
-
-const SMELT: [ItemId, ItemId][] = [
-  ['iron_ore', 'iron_ingot'],
-  ['mvk_ore', 'mvk_ingot'],
-];
-
-function nextCraft(br: BotBrain): ItemId | null {
-  for (const id of CRAFT_ORDER) if (!br.crafted.has(id)) return id;
-  return null;
-}
-
-function buildEnvOf(env: BotEnv): BuildEnv {
-  return { isBuildable: env.isBuildable, groundY: env.groundY, requireTools: false };
-}
-
-function remainingPlanWood(step: number): number {
-  let sum = 0;
-  for (let i = step; i < BUILD_PLAN.length; i++) sum += BUILD_COST_WOOD[BUILD_PLAN[i]!.kind];
-  return sum;
-}
-
-function baseCenter(br: BotBrain): Vec2 {
-  return { x: (br.baseGx + 0.5) * G, z: (br.baseGz + 0.5) * G };
-}
-
-function buildTick(world: BotsWorld, env: BotEnv, bot: BotEntity, br: BotBrain, dt: number): boolean {
-  if (br.buildStep >= BUILD_PLAN.length) return false;
-  if (!br.hasBase) {
-    if (botCount(bot, 'wood') < remainingPlanWood(0)) return false;
-    br.baseGx = Math.floor(bot.pos.x / G);
-    br.baseGz = Math.floor(bot.pos.z / G);
-    br.hasBase = true;
-  }
-  const c = baseCenter(br);
-  if (dist2(bot.pos, c) > 8) {
-    stepToward(world, env, bot, c.x, c.z, BOT.SPEED, dt);
-    return true;
-  }
-  if (br.actCd > 0) return true;
-  br.actCd = 0.6;
-
-  const step = BUILD_PLAN[br.buildStep]!;
-  const r = withPlayerView(bot, (v) =>
-    placePiece(world, v, step.kind, br.baseGx, br.baseGz, 0, step.rot, buildEnvOf(env)),
-  );
-  if (r.ok) {
-    br.buildStep++;
-    br.buildFails = 0;
-    return true;
-  }
-  const reason = r.reason ?? '';
-  if (reason === 'not enough wood') return false;
-  if (reason === 'occupied' || reason === 'edge occupied') {
-    br.buildStep++;
-    return true;
-  }
-  br.buildFails++;
-  if (br.buildFails > 6) {
-    br.buildStep = BUILD_PLAN.length;
-    br.doorDone = true;
-    br.upgradesDone = true;
-    return false;
-  }
-  br.baseGx += br.buildFails % 2 === 0 ? 2 : 0;
-  br.baseGz += br.buildFails % 2 === 1 ? 2 : 0;
-  br.buildStep = 0;
-  return true;
-}
-
-function doorTick(world: BotsWorld, bot: BotEntity, br: BotBrain): boolean {
-  if (br.doorDone) return false;
-const e = normalizeEdge(br.baseGx, br.baseGz, 3);
-const piece = world.pieces.find(
-(p) => p.kind === 'doorway' && p.gx === e.gx && p.gz === e.gz && p.level === 0 && p.rot === e.rot,
-);
-if (!piece || world.doors.some((d) => d.pieceId === piece.id)) {
-br.doorDone = true;
-return false;
-}
-const doorItem = DOOR_ITEM.wood;
-const doorCost = craftCost(doorItem) ?? { wood: 60 };
-if (!botHas(bot, doorItem)) {
-if (!botSpend(bot, doorCost)) return false;
-botAdd(bot, doorItem, 1);
-}
-const r = withPlayerView(bot, (v) => {
-const idx = v.inventory.backpack.findIndex((s) => s && s.id === doorItem && s.count > 0);
-if (idx < 0) return { ok: false, reason: 'no door item' } as ActionResult;
-return placeDoor(world, v, piece.id, { area: 'backpack', index: idx });
-});
-if (r.ok || r.reason === 'door exists') br.doorDone = true;
-return true;
-}
-function upgradeTick(world: BotsWorld, bot: BotEntity, br: BotBrain): boolean {
-if (br.upgradesDone) return false;
-const target = GRADE_ORDER[1] as Exclude<BuildGrade, 'wood'> | undefined;
-if (!target) {
-br.upgradesDone = true;
-return false;
-}
-for (const p of world.pieces) {
-if (p.ownerId !== bot.id || p.kind === 'stairs' || p.grade !== 'wood') continue;
-const r = withPlayerView(bot, (v) => upgradePiece(world, v, p.id, target, { requireTools: false }));
-if (r.ok) return true;
-if (r.reason === 'not enough resources') return false;
-}
-br.upgradesDone = true;
-return false;
-}
-function smelt(bot: BotEntity): void {
-for (const [ore, ingot] of SMELT) {
-const n = botCount(bot, ore);
-if (n > 0 && botSpend(bot, { [ore]: n })) botAdd(bot, ingot, n);
-}
-}
-function craftTick(bot: BotEntity, br: BotBrain): boolean {
-if (br.craftCd > 0) return false;
-const id = nextCraft(br);
-if (!id) return false;
-br.craftCd = 1;
-smelt(bot);
-const craft = craftCost(id);
-if (!craft) {
-br.crafted.add(id);
-return false;
-}
-if (!br.learned.has(id)) {
-const scrap = learnScrapCost(id);
-if (scrap > 0) {
-const total: Cost = { ...craft, scrap: (craft.scrap ?? 0) + scrap };
-if (!botSpend(bot, total)) return false;
-br.learned.add(id);
-br.crafted.add(id);
-if (ARMOR_IDS.has(id)) equipArmor(bot, id);
-else botAdd(bot, id, 1);
-return true;
-}
-br.learned.add(id);
-}
-if (!botSpend(bot, craft)) return false;
-br.crafted.add(id);
-if (ARMOR_IDS.has(id)) equipArmor(bot, id);
-else botAdd(bot, id, 1);
-return true;
-}
-// ───────────── Фарм ─────────────
-function nearestNode(world: BotsWorld, br: BotBrain, from: Vec3): ResourceNode | null {
-let best: ResourceNode | null = null;
-let bestD = 120;
-for (const n of world.nodes) {
-if (!n.alive) continue;
-if (br.badNodeId === n.id && br.badNodeT > 0) continue;
-if (inSafeZone(world, n.pos.x, n.pos.z)) continue;
-const d = dist2(from, n.pos);
-if (d < bestD) {
-bestD = d;
-best = n;
-}
-}
-return best;
-}
-function farmTick(world: BotsWorld, env: BotEnv, bot: BotEntity, br: BotBrain, dt: number): boolean {
-const n = nearestNode(world, br, bot.pos);
-if (!n) return false;
-const d = dist2(bot.pos, n.pos);
-if (d > 2.5) {
-if (!stepToward(world, env, bot, n.pos.x, n.pos.z, BOT.SPEED, dt)) {
-br.stuckT += dt;
-if (br.stuckT > 1.5) {
-br.badNodeId = n.id;
-br.badNodeT = 20;
-br.stuckT = 0;
-}
-} else {
-br.stuckT = 0;
-}
-return true;
-}
-if (br.harvestCd <= 0) {
-br.harvestCd = GATHER_COOLDOWN.cobblestone;
-const res = harvestNode(n, 'cobblestone');
-if (res && res.amount > 0) botAdd(bot, res.item, res.amount);
-}
-return true;
-}
-function carcassTick(world: BotsWorld, env: BotEnv, bot: BotEntity, br: BotBrain, dt: number): boolean {
-const want = nextCraft(br);
-const cost = want ? craftCost(want) : null;
-const needsHide = !!cost && ('leather' in cost || 'cloth' in cost);
-const radius = needsHide ? 70 : 20;
-let best: Carcass | null = null;
-let bestD = radius;
-for (const c of world.carcasses) {
-if (c.clothLeft <= 0 && c.leatherLeft <= 0) continue;
-const d = dist2(bot.pos, c.pos);
-if (d < bestD) {
-bestD = d;
-best = c;
-}
-}
-if (!best) return false;
-if (bestD > CARCASS_REACH - 0.5) {
-stepToward(world, env, bot, best.pos.x, best.pos.z, BOT.SPEED, dt);
-return true;
-}
-if (br.harvestCd <= 0) {
-br.harvestCd = GATHER_COOLDOWN.cobblestone;
-harvestCarcass(world, bot, best.id);
-}
-return true;
-}
-function wanderTick(world: BotsWorld, env: BotEnv, bot: BotEntity, br: BotBrain, dt: number): void {
-br.wanderT -= dt;
-if (br.wanderT <= 0) {
-br.wanderT = 3 + rnd(env) * 4;
-const a = rnd(env) * Math.PI * 2;
-const r = 8 + rnd(env) * 20;
-br.wx = bot.pos.x + Math.cos(a) * r;
-br.wz = bot.pos.z + Math.sin(a) * r;
-}
-if (!stepToward(world, env, bot, br.wx, br.wz, BOT.SPEED * 0.6, dt)) br.wanderT = 0;
-}
-function develop(world: BotsWorld, env: BotEnv, bot: BotEntity, br: BotBrain, dt: number): void {
-if (carcassTick(world, env, bot, br, dt)) return;
-if (buildTick(world, env, bot, br, dt)) return;
-if (br.buildStep >= BUILD_PLAN.length) {
-if (doorTick(world, bot, br)) return;
-upgradeTick(world, bot, br);
-}
-if (br.buildStep >= BUILD_PLAN.length || br.hasBase) craftTick(bot, br);
-if (farmTick(world, env, bot, br, dt)) return;
-wanderTick(world, env, bot, br, dt);
-}
-// ───────────── Тик ботов ─────────────
-function updateBot(world: BotsWorld, env: BotEnv, bot: BotEntity, dt: number): void {
-let br = botBrains.get(bot.id);
-if (!br) {
-br = newBrain(env);
-botBrains.set(bot.id, br);
-}
-if (!bot.alive) {
-if (br.respawnT <= 0) {
-br.respawnT = BOT_RESPAWN_S;
-br.targetId = null;
-br.targetKind = null;
-return;
-}
-br.respawnT -= dt;
-if (br.respawnT <= 0) respawnBot(world, env, bot, br);
-return;
-}
-br.fireCd = Math.max(0, br.fireCd - dt);
-br.rocketCd = Math.max(0, br.rocketCd - dt);
-br.actCd = Math.max(0, br.actCd - dt);
-br.harvestCd = Math.max(0, br.harvestCd - dt);
-br.craftCd = Math.max(0, br.craftCd - dt);
-br.badNodeT = Math.max(0, br.badNodeT - dt);
-ejectFromSafeZone(world, bot);
-const target = acquireTarget(world, bot, br);
-if (target) {
-bot.state = 'attack';
-bot.targetId = target.ent.id;
-combat(world, env, bot, br, target, dt);
-return;
-}
-bot.targetId = null;
-bot.state = 'wander';
-br.aimT = 0;
-develop(world, env, bot, br, dt);
-}
-export function updateBots(world: BotsWorld, env: BotEnv, dt: number): void {
-for (const bot of world.bots) updateBot(world, env, bot, dt);
-}
-/** Один общий тик: туши, кабаны, боты. */
+// ───────────── Общий тик ─────────────
 export function tickBotsAndWildlife(world: BotsWorld, env: BotEnv, dt: number): void {
-updateCarcasses(world, dt);
-updateBoars(world, env, dt);
-updateBots(world, env, dt);
+  ensure(world);
+  useEnv(env);
+  curPois = world.pois;
+  buildIndex(world);
+  updateBots(world, env, dt);
+  updateBoars(world, env, dt);
+  updateCarcasses(world, dt);
+  for (let i = world.bags.length - 1; i >= 0; i--) {
+    const b = world.bags[i]!;
+    b.ttl -= dt;
+    if (b.ttl <= 0 || !b.items || b.items.length === 0) world.bags.splice(i, 1);
+  }
+  world.time = (world.time ?? 0) + dt;
 }
-/** Начальный спавн: боты и кабаны. */
+
 export function initBotsAndWildlife(world: BotsWorld, env: BotEnv): void {
-spawnBots(world, env);
-spawnBoars(world, env);
+  ensure(world);
+  useEnv(env);
+  curPois = world.pois;
+  world.bots.length = 0;
+  world.boars.length = 0;
+  buildIndex(world);
+  spawnBots(world, env);
+  spawnBoars(world, env);
 }
