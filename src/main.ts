@@ -2697,8 +2697,8 @@ const finishSpawn = (x?: number, z?: number): void => {
 const renderDead = (): void => {
   const c = $<HTMLCanvasElement>('dMapDead').getContext('2d')!;
   c.clearRect(0, 0, 240, 240);
-  c.strokeStyle = '#666';
-  c.strokeRect(20, 20, 200, 200);
+  drawMap();
+  c.drawImage($<HTMLCanvasElement>('mapc'), 0, 0, 240, 240);
   for (let i = 0; i < sleepBags.length; i++) {
     const b = sleepBags[i]!;
     c.fillStyle = performance.now() >= b.cdUntil ? '#4e6' : '#888';
@@ -2744,15 +2744,20 @@ const renderDead = (): void => {
   });
 };
 
-const watchDeath = (): void => {
+let deadTickT = 0;
+const watchDeath = (now: number): void => {
   requestAnimationFrame(watchDeath);
   if (wasAlive && !player.alive) {
     lastDeath = { x: player.pos.x, z: player.pos.z };
     deadBox.style.display = 'flex';
+    deadTickT = now;
     renderDead();
   }
   wasAlive = player.alive;
-  if (deadBox.style.display === 'flex') renderDead();
+  if (deadBox.style.display === 'flex' && now - deadTickT >= 1000) {
+    deadTickT = now;
+    renderDead();
+  }
 };
 requestAnimationFrame(watchDeath);
 const bSuicide = document.createElement('button');
