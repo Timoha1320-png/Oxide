@@ -2650,23 +2650,6 @@ const syncBotWeapons = (): void => {
   }
 };
 requestAnimationFrame(syncBotWeapons);
-camera.rotation.order = 'YXZ';
-let prevPitch = camera.rotation.x;
-let prevYaw = camera.rotation.y;
-const dampRecoil = (): void => {
-  requestAnimationFrame(dampRecoil);
-  const dp = camera.rotation.x - prevPitch;
-  const dy = camera.rotation.y - prevYaw;
-  const inAds = camera.fov < 60;
-  const kp = inAds ? 0.55 : 0.82;
-  const ky = inAds ? 0.6 : 0.85;
-  if (dp > 0.008 && dp < 0.25) camera.rotation.x = prevPitch + dp * kp;
-  if (Math.abs(dy) > 0.006 && Math.abs(dy) < 0.08) camera.rotation.y = prevYaw + dy * ky;
-  prevPitch = camera.rotation.x;
-  prevYaw = camera.rotation.y;
-};
-requestAnimationFrame(dampRecoil);
-
 type BagPoint = { id: number; x: number; z: number; cdUntil: number };
 const sleepBags: BagPoint[] = [];
 let lastDeath: { x: number; z: number } | null = null;
@@ -2864,3 +2847,19 @@ bAds.addEventListener('pointerdown', (e) => {
   camera.updateProjectionMatrix();
   bAds.style.background = adsOn ? '#c84b2a' : '';
 });
+let prevAmmo = -1;
+const kickRecoil = (): void => {
+  requestAnimationFrame(kickRecoil);
+  let ammo = 0;
+  for (const s of [...player.inventory.hotbar, ...player.inventory.backpack]) {
+    if (s?.id === 'ammo') ammo += s.count;
+  }
+  const held = player.inventory.hotbar[player.selected]?.id;
+  const gun = held === 'revolver' || held === 'ak' || held === 'rifle';
+  if (prevAmmo >= 0 && ammo < prevAmmo && gun) {
+    const inAds = camera.fov < 60;
+    camera.rotateX(inAds ? 0.012 : 0.024);
+  }
+  prevAmmo = ammo;
+};
+requestAnimationFrame(kickRecoil);
