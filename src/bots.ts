@@ -72,11 +72,11 @@ const MAX_HP: number = PLAYER.MAX_HP;
 
 type BotWeapon = 'melee' | 'bow' | 'revolver' | 'ak' | 'rifle';
 const WEAPON_STAT: Record<BotWeapon, { range: number; cd: number; hit: number }> = {
-  melee: { range: 2.0, cd: 1.0, hit: 1 },
-  bow: { range: 25, cd: 2.0, hit: 0.5 },
-  revolver: { range: 20, cd: 1.0, hit: 0.55 },
-  ak: { range: 30, cd: 0.35, hit: 0.4 },
-  rifle: { range: 40, cd: 1.6, hit: 0.6 },
+  melee: { range: 2.0, cd: 1.25, hit: 0.9 },
+  bow: { range: 24, cd: 2.3, hit: 0.35 },
+  revolver: { range: 20, cd: 1.35, hit: 0.38 },
+  ak: { range: 28, cd: 0.55, hit: 0.25 },
+  rifle: { range: 36, cd: 2.0, hit: 0.42 },
 };
 const MELEE_DMG = 12;
 
