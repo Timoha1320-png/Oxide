@@ -2476,3 +2476,9 @@ document.querySelectorAll<HTMLElement>('.drawer').forEach((d) => {
   d.style.zIndex = '30';
   d.style.touchAction = 'pan-y';
 });
+document.title = 'OK';
+window.addEventListener('error', (e) => toast('ERR: ' + e.message));
+window.addEventListener('pointerdown', (e) => {
+  const t = (e.target as HTMLElement | null)?.closest('button');
+  if (t) toast('TAP: ' + t.id);
+}, true);
