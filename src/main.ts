@@ -2759,8 +2759,7 @@ const renderDead = (): void => {
   const box = $('dSpawns');
   box.innerHTML = '';
   const beach = document.createElement('button');
-  beach.textContent = 'Пляж';
-  beach.addEventListener('pointerdown', (e) => { e.stopPropagation(); e.preventDefault(); finishSpawn(); });
+  beach.textContent = 'пляж';
   box.appendChild(beach);
   const now = performance.now();
   sleepBags.forEach((b, i) => {
@@ -2768,14 +2767,6 @@ const renderDead = (): void => {
     const left = Math.max(0, Math.ceil((b.cdUntil - now) / 1000));
     btn.textContent = left > 0 ? `Спалка ${i + 1} (${left}с)` : `Спалка ${i + 1}`;
     btn.disabled = left > 0;
-    btn.addEventListener('pointerdown', (e) => {
-      e.stopPropagation();
-      e.preventDefault();
-      if (performance.now() < b.cdUntil) return;
-      const cd = performance.now() + 30000;
-      for (const o of sleepBags) if (Math.hypot(o.x - b.x, o.z - b.z) <= 60) o.cdUntil = cd;
-      finishSpawn(b.x, b.z);
-    });
     box.appendChild(btn);
   });
 };
@@ -3257,7 +3248,7 @@ const doSpawn = (bag: BagPoint | null): void => {
   deadBox.style.display = 'none';
 };
 
-deadBox.onclick = (e) => {
+deadBox.onpointerup = (e) => {
   const btn = (e.target as HTMLElement | null)?.closest('button');
   if (!btn) return;
   const txt = btn.textContent ?? '';
