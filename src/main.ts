@@ -3186,3 +3186,16 @@ addLbl(tabAdm, $('admFly'), 'Режим');
 addLbl(tabAdm, $('admItem').parentElement, 'Выдача предмета');
 addLbl(tabAdm, $('admX').parentElement, 'Телепорт по координатам');
 addLbl(tabAdm, $('admBot').parentElement, 'Боты');
+fpsCap = 120;
+
+const watchHpDeath = (): void => {
+  origRaf(watchHpDeath);
+  const deadNow = !player.alive || player.hp <= 0;
+  if (deadNow && deadBox.style.display !== 'flex') {
+    player.alive = false;
+    lastDeath = { x: player.pos.x, z: player.pos.z };
+    deadBox.style.display = 'flex';
+    renderDead();
+  }
+};
+origRaf(watchHpDeath);
