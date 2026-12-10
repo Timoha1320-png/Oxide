@@ -2882,7 +2882,6 @@ sensBox.addEventListener('click', (e) => {
 
 const lastTouch = new Map<number, { x: number; y: number }>();
 let synthMove = false;
-const zoneR = $('zoneR');
 zoneR.addEventListener('pointerdown', (e) => lastTouch.set(e.pointerId, { x: e.clientX, y: e.clientY }), true);
 zoneR.addEventListener('pointerup', (e) => lastTouch.delete(e.pointerId), true);
 zoneR.addEventListener('pointercancel', (e) => lastTouch.delete(e.pointerId), true);
