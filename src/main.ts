@@ -3265,7 +3265,21 @@ $('bAttack').addEventListener('pointerdown', () => {
   else if (held === 'rifle') noiseShot(0.2, 1100, 0.28);
   else if (held === 'revolver') noiseShot(0.12, 1900, 0.22);
 });
-
+const beep = (f0: number, f1: number, dur: number, type: OscillatorType, vol: number): void => {
+  if (!actx || actx.state !== 'running') return;
+  const t = actx.currentTime;
+  const osc = actx.createOscillator();
+  const gain = actx.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(f0, t);
+  osc.frequency.exponentialRampToValueAtTime(Math.max(40, f1), t + dur);
+  gain.gain.setValueAtTime(vol, t);
+  gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  osc.connect(gain);
+  gain.connect(actx.destination);
+  osc.start(t);
+  osc.stop(t + dur);
+};
 setInterval(() => {
   if (!actx || actx.state !== 'running' || !player.alive || Math.random() > 0.45) return;
   const base = 2400 + Math.random() * 1400;
