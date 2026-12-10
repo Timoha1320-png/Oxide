@@ -2,20 +2,63 @@
 <html lang="ru">
   <head>
     <meta charset="UTF-8" />
-    <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <meta name="theme-color" content="#000000" />
-    <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
-    <link rel="manifest" href="./manifest.webmanifest" />
-    <title>Oxide</title>
+    <title>RELIZOXIDE</title>
   </head>
-  <body style="margin:0;background:#000">
-    <script type="module" src="/src/main.ts"></script>
+  <body style="margin:0;overflow:hidden;background:#000">
+    <div id="boot" style="position:fixed;inset:0;z-index:9999;background:#000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:16px;font-family:system-ui,-apple-system,sans-serif;color:#fff">
+      <div style="font-size:32px;font-weight:800;letter-spacing:.18em">RELIZOXIDE</div>
+      <div id="bootProg" style="width:min(68vw,240px);height:6px;border-radius:999px;background:#222;overflow:hidden">
+        <div id="bootBar" style="width:8%;height:100%;background:#c84b2a;transition:width .25s"></div>
+      </div>
+      <div id="srvPick" style="display:none;flex-direction:column;gap:8px;width:min(86vw,300px)">
+        <button data-srv="solo" style="padding:11px;border-radius:10px;border:1px solid #e06d3b;background:#c84b2a;color:#fff;font-size:15px;font-weight:700;touch-action:manipulation">Одиночка (офлайн)</button>
+        <button data-srv="eu1" data-ws="" style="padding:11px;border-radius:10px;border:1px solid #ffffff26;background:#161b24;color:#fff;font-size:14px;font-weight:600;touch-action:manipulation">Сервер #1 · Друзья</button>
+        <input id="wsInp" placeholder="wss://адрес-сервера" style="padding:10px;border-radius:8px;border:1px solid #ffffff26;background:#0f131a;color:#fff;font-size:16px;touch-action:manipulation;-webkit-user-select:text;user-select:text">
+        <button id="wsGo" style="padding:10px;border-radius:10px;border:1px solid #ffffff26;background:#222a38;color:#fff;font-size:14px;font-weight:600;touch-action:manipulation">Войти по wss://</button>
+      </div>
+    </div>
     <script>
-      if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.register('./sw.js');
-      }
+      (() => {
+        const bar = document.getElementById('bootBar');
+        const prog = document.getElementById('bootProg');
+        const pick = document.getElementById('srvPick');
+        const box = document.getElementById('boot');
+        const inp = document.getElementById('wsInp');
+        const savedWs = localStorage.getItem('oxide_ws_v1') || '';
+        if (inp) inp.value = savedWs;
+        let p = 8;
+        const t = setInterval(() => {
+          p = Math.min(92, p + (95 - p) * 0.14);
+          if (bar) bar.style.width = p.toFixed(0) + '%';
+        }, 160);
+        const showPick = () => {
+          clearInterval(t);
+          if (bar) bar.style.width = '100%';
+          if (prog) prog.style.display = 'none';
+          if (pick) pick.style.display = 'flex';
+        };
+        const enter = (mode, ws) => {
+          localStorage.setItem('oxide_srv_v1', mode);
+          if (ws) localStorage.setItem('oxide_ws_v1', ws);
+          else localStorage.removeItem('oxide_ws_v1');
+          if (box) box.remove();
+        };
+        pick?.addEventListener('click', (e) => {
+          const b = e.target.closest('button[data-srv]');
+          if (!b) return;
+          enter(b.dataset.srv, b.dataset.ws || '');
+        });
+        document.getElementById('wsGo')?.addEventListener('click', () => {
+          const ws = (inp?.value || '').trim();
+          if (!ws) return;
+          enter('custom', ws);
+        });
+        window.addEventListener('load', () => setTimeout(showPick, 350), { once: true });
+        setTimeout(showPick, 4500);
+      })();
     </script>
+    <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
