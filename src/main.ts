@@ -2631,7 +2631,7 @@ dSet.addEventListener('click', (e) => {
   else if (b.id === 'admToBot') toast(runCommand(`/tp ${$<HTMLSelectElement>('admBot').value}`));
   else if (b.id === 'admBotHere') toast(runCommand(`/tphere ${$<HTMLSelectElement>('admBot').value}`));
 });
-const botWep = new Map<string, { w: string; mesh: THREE.Object3D }>();
+const botWep = new Map<number, { w: string; mesh: THREE.Object3D }>();
 const syncBotWeapons = (): void => {
   requestAnimationFrame(syncBotWeapons);
   for (const b of world.bots) {
