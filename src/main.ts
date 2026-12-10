@@ -2801,7 +2801,6 @@ const saveSolo = (): void => {
     pos: player.pos,
     hp: player.hp,
     inventory: player.inventory,
-    learned: [...player.learned],
     sleepBags,
     pieces: world.pieces,
     doors: world.doors,
@@ -2817,13 +2816,12 @@ if (rawSave) {
     if (s.pos) player.pos = s.pos;
     if (typeof s.hp === 'number') player.hp = s.hp;
     if (s.inventory) player.inventory = s.inventory;
-    if (Array.isArray(s.learned)) player.learned = new Set(s.learned);
+        if (Array.isArray(s.learned)) player.learned = s.learned;
     if (Array.isArray(s.sleepBags)) sleepBags.splice(0, sleepBags.length, ...s.sleepBags);
     if (Array.isArray(s.pieces)) world.pieces.splice(0, world.pieces.length, ...s.pieces);
     if (Array.isArray(s.doors)) world.doors.splice(0, world.doors.length, ...s.doors);
     if (Array.isArray(s.tcs)) world.tcs.splice(0, world.tcs.length, ...s.tcs);
     if (Array.isArray(s.storages)) world.storages.splice(0, world.storages.length, ...s.storages);
-    syncBuilds();
     rebuildColliders();
   } catch {}
 }
