@@ -2847,19 +2847,68 @@ bAds.addEventListener('pointerdown', (e) => {
   camera.updateProjectionMatrix();
   bAds.style.background = adsOn ? '#c84b2a' : '';
 });
-let prevAmmo = -1;
-const kickRecoil = (): void => {
-  requestAnimationFrame(kickRecoil);
-  let ammo = 0;
-  for (const s of [...player.inventory.hotbar, ...player.inventory.backpack]) {
-    if (s?.id === 'ammo') ammo += s.count;
-  }
-    const held = player.inventory.hotbar[player.inventory.selected]?.id;
-  const gun = held === 'revolver' || held === 'ak' || held === 'rifle';
-  if (prevAmmo >= 0 && ammo < prevAmmo && gun) {
-    const inAds = camera.fov < 60;
-    camera.rotateX(inAds ? 0.012 : 0.024);
-  }
-  prevAmmo = ammo;
+const SENS_KEY = 'oxide_sens_v1';
+const sens = { all: 1, hip: 1, ads: 0.6, ...JSON.parse(localStorage.getItem(SENS_KEY) || '{}') };
+const saveSens = (): void => localStorage.setItem(SENS_KEY, JSON.stringify(sens));
+
+const sensBox = document.createElement('div');
+sensBox.style.cssText = 'margin-top:8px;display:flex;flex-direction:column;gap:4px';
+$('tabHud').appendChild(sensBox);
+
+const drawSens = (): void => {
+  sensBox.innerHTML = (
+    [
+      ['all', 'Общая'],
+      ['hip', 'Бедро'],
+      ['ads', 'Прицел'],
+    ] as const
+  )
+    .map(
+      ([k, label]) =>
+        `<div class="row"><span>${label}: ${sens[k].toFixed(1)}</span><button data-sk="${k}" data-sd="-0.1">-</button><button data-sk="${k}" data-sd="0.1">+</button></div>`,
+    )
+    .join('');
 };
-requestAnimationFrame(kickRecoil);
+drawSens();
+
+sensBox.addEventListener('click', (e) => {
+  const b = (e.target as HTMLElement).closest('button');
+  const k = b?.dataset.sk as 'all' | 'hip' | 'ads' | undefined;
+  if (!b || !k) return;
+  sens[k] = clamp(+(sens[k] + Number(b.dataset.sd)).toFixed(1), 0.2, 3);
+  saveSens();
+  drawSens();
+});
+
+const lastTouch = new Map<number, { x: number; y: number }>();
+let synthMove = false;
+const zoneR = $('zoneR');
+zoneR.addEventListener('pointerdown', (e) => lastTouch.set(e.pointerId, { x: e.clientX, y: e.clientY }), true);
+zoneR.addEventListener('pointerup', (e) => lastTouch.delete(e.pointerId), true);
+zoneR.addEventListener('pointercancel', (e) => lastTouch.delete(e.pointerId), true);
+zoneR.addEventListener(
+  'pointermove',
+  (e) => {
+    if (synthMove) return;
+    const prev = lastTouch.get(e.pointerId);
+    if (!prev) return;
+    const mul = sens.all * (camera.fov < 60 ? sens.ads : sens.hip);
+    const nx = prev.x + (e.clientX - prev.x) * mul;
+    const ny = prev.y + (e.clientY - prev.y) * mul;
+    lastTouch.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    e.stopImmediatePropagation();
+    synthMove = true;
+    zoneR.dispatchEvent(
+      new PointerEvent('pointermove', {
+        pointerId: e.pointerId,
+        pointerType: e.pointerType,
+        clientX: nx,
+        clientY: ny,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    synthMove = false;
+  },
+  true,
+);
