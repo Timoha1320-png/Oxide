@@ -1,592 +1,484 @@
-// src/world.ts — чистая генерация мира и логика добычи (без THREE.Mesh)
-
-import { WORLD, COLORS, NODE_HP, NODE_DROP, GATHER_YIELD, STACK_SIZE } from './types';
-import type {
-  Vec2, Vec3, EntityId, Poi, PoiKind, RoadSegment, Barrel, Crate, CrateTier,
-  ResourceNode, NodeKind, GatherToolId, ItemId, ItemStack,
-} from './types';
-
-// ───────────── Константы ─────────────
-export const WORLD_SEED = 20240611;
-export const SEA_LEVEL = 0;
-export const BEACH_MAX_HEIGHT = 3.0;
-export const ROAD_WIDTH = 6;
-export const SAFE_ZONE_MARGIN = 10;
-const HALF = WORLD.SIZE / 2;
-const PAD_BLEND = 22;
-const ROAD_SHORE_CLEARANCE = WORLD.ROAD_MIN_DIST_FROM_SHORE + ROAD_WIDTH / 2 + 10;
-
-export const NODE_RADIUS: Record<NodeKind, number> = {
-  tree: 1.0, rock: 1.4, iron: 1.4, sulfur: 1.4, mvk: 1.4, cloth_bush: 0.5,
-};
-
-export const WORLD_GEN = {
-  NODE_COUNT: {
-    tree: 900, rock: 140, iron: 100, sulfur: 70, mvk: 12, cloth_bush: 140,
-  } as Record<NodeKind, number>,
+// src/types.ts — чистая логика и типы (без THREE.Mesh)
+export interface Vec2 { x: number; z: number; }
+export interface Vec3 { x: number; y: number; z: number; }
+export type EntityId = number;
+export const WORLD = {
+SIZE: 3000,
+BOT_COUNT: 10,
+GAS_STATION_COUNT: 3,
+LUMBERJACK_COUNT: 1,
+BARREL_SCRAP: 10,
+CRATES_NORMAL: 30,
+CRATES_NORMAL_PER_GAS_STATION: 2,
+CRATES_RED: 15,
+CRATES_MILITARY: 10,
+CRATE_MAX_ITEMS: 3,
+ROAD_MIN_DIST_FROM_SHORE: 40,
+NODE_FORBIDDEN_ON_ROAD: true,
+BAG_TTL: 300,
+CARCASS_TTL: 300,
 } as const;
-
-// ───────────── Математика и шум ─────────────
-function clamp(v: number, a: number, b: number): number { return v < a ? a : v > b ? b : v; }
-function lerp(a: number, b: number, t: number): number { return a + (b - a) * t; }
-function smoothstep(e0: number, e1: number, x: number): number {
-  const t = clamp((x - e0) / (e1 - e0), 0, 1);
-  return t * t * (3 - 2 * t);
+export const DAY_CYCLE = {
+DAY_SECONDS: 600,
+NIGHT_SECONDS: 240,
+NIGHT_LIGHT_FACTOR: 0.5,
+} as const;
+export type Phase = 'day' | 'night';
+export const COLORS = {
+WATER: 0x2a6fb5,
+BEACH: 0xf2e3a0,
+ROAD: 0xc68642,
+} as const;
+export type PoiKind = 'gas_station' | 'lumberjack';
+export interface Poi {
+id: EntityId;
+kind: PoiKind;
+pos: Vec2;
+flatRadius: number;
+safeZone: boolean;
+hasRecycler: boolean;
 }
-
-export function createRng(seed: number): () => number {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
+export interface RoadSegment { a: Vec2; b: Vec2; width: number; }
+export interface Barrel { id: EntityId; pos: Vec2; scrap: number; alive: boolean; }
+export type CrateTier = 'normal' | 'red' | 'military';
+export interface Crate {
+id: EntityId;
+tier: CrateTier;
+pos: Vec2;
+slots: (ItemStack | null)[];
+looted: boolean;
 }
-
-function hash2(ix: number, iz: number, salt: number): number {
-  let h = (Math.imul(ix | 0, 374761393) + Math.imul(iz | 0, 668265263)
-    + Math.imul(salt | 0, 2246822519) + Math.imul(WORLD_SEED, 3266489917)) | 0;
-  h = Math.imul(h ^ (h >>> 13), 1274126177);
-  h = h ^ (h >>> 16);
-  return (h >>> 0) / 4294967296;
-}
-
-function valueNoise(x: number, z: number, salt: number): number {
-  const ix = Math.floor(x), iz = Math.floor(z);
-  const fx = x - ix, fz = z - iz;
-  const u = fx * fx * (3 - 2 * fx), v = fz * fz * (3 - 2 * fz);
-  const a = hash2(ix, iz, salt), b = hash2(ix + 1, iz, salt);
-  const c = hash2(ix, iz + 1, salt), d = hash2(ix + 1, iz + 1, salt);
-  return lerp(lerp(a, b, u), lerp(c, d, u), v);
-}
-
-function fbm(x: number, z: number, salt: number, octaves = 4): number {
-  let sum = 0, amp = 0.5, freq = 1, norm = 0;
-  for (let i = 0; i < octaves; i++) {
-    sum += amp * valueNoise(x * freq, z * freq, salt + i * 17);
-    norm += amp;
-    amp *= 0.5;
-    freq *= 2.03;
-  }
-  return sum / norm;
-}
-
-// ───────────── Остров и берег ─────────────
-function islandRadius(ang: number): number {
-  const n = fbm(Math.cos(ang) * 2.2 + 40, Math.sin(ang) * 2.2 + 40, 101, 3);
-  return 1250 + 200 * n;
-}
-
-function coastS(x: number, z: number): number {
-  const d = Math.hypot(x, z);
-  const r = islandRadius(Math.atan2(z, x));
-  return 1 - d / r + (fbm(x * 0.008, z * 0.008, 202, 3) - 0.5) * 0.03;
-}
-
-export function approxShoreDistance(x: number, z: number): number {
-  const s = coastS(x, z);
-  if (s <= 0) return 0;
-  return s * islandRadius(Math.atan2(z, x));
-}
-
-// ───────────── Точки интереса ─────────────
-interface PoiDef {
-  kind: PoiKind;
-  x: number;
-  z: number;
-  flatRadius: number;
-  safeZone: boolean;
-  hasRecycler: boolean;
-}
-
-export const POI_DEFS: readonly PoiDef[] = [
-  { kind: 'gas_station', x: -520, z: -260, flatRadius: 28, safeZone: false, hasRecycler: false },
-  { kind: 'gas_station', x: 470,  z: -380, flatRadius: 28, safeZone: false, hasRecycler: false },
-  { kind: 'gas_station', x: 120,  z: 560,  flatRadius: 28, safeZone: false, hasRecycler: false },
-  { kind: 'lumberjack',  x: -380, z: 380,  flatRadius: 40, safeZone: true,  hasRecycler: true  },
-];
-
-function baseHeight(x: number, z: number): number {
-  const s = coastS(x, z);
-  if (s <= 0) return Math.max(-30, s * 70);
-  const beach = 3 * smoothstep(0, 0.05, s);
-  const inland = smoothstep(0.05, 0.4, s);
-  const hills = fbm(x * 0.0035, z * 0.0035, 303, 4);
-  const detail = fbm(x * 0.03, z * 0.03, 404, 2) - 0.5;
-  const rise = 6 * smoothstep(0.3, 0.9, s);
-  return beach + inland * Math.max(0, hills * 30 + detail * 3 + rise);
-}
-
-const POI_HEIGHT: number[] = POI_DEFS.map((p) => Math.max(5, baseHeight(p.x, p.z)));
-
-// ───────────── Публичный рельеф ─────────────
-export function getHeight(x: number, z: number): number {
-  let h = baseHeight(x, z);
-  for (let i = 0; i < POI_DEFS.length; i++) {
-    const p = POI_DEFS[i];
-    const d = Math.hypot(x - p.x, z - p.z);
-    if (d < p.flatRadius + PAD_BLEND) {
-      const t = smoothstep(p.flatRadius, p.flatRadius + PAD_BLEND, d);
-      h = lerp(POI_HEIGHT[i], h, t);
-    }
-  }
-  return h;
-}
-
-export function getSlope(x: number, z: number): number {
-  const e = 1;
-  const dx = (getHeight(x + e, z) - getHeight(x - e, z)) / (2 * e);
-  const dz = (getHeight(x, z + e) - getHeight(x, z - e)) / (2 * e);
-  return Math.hypot(dx, dz);
-}
-
-export function isWater(x: number, z: number): boolean {
-  return coastS(x, z) <= 0;
-}
-
-export function isBeach(x: number, z: number): boolean {
-  return !isWater(x, z) && getHeight(x, z) < BEACH_MAX_HEIGHT;
-}
-
-export function isInSafeZone(x: number, z: number): boolean {
-  for (const p of POI_DEFS) {
-    if (p.safeZone && Math.hypot(x - p.x, z - p.z) < p.flatRadius + SAFE_ZONE_MARGIN) return true;
-  }
-  return false;
-}
-
-function insideAnyPad(x: number, z: number, extra: number): boolean {
-  for (const p of POI_DEFS) {
-    if (Math.hypot(x - p.x, z - p.z) < p.flatRadius + extra) return true;
-  }
-  return false;
-}
-
-// ───────────── Дороги ─────────────
-const ROAD_EDGES: ReadonlyArray<readonly [number, number]> = [,
- ,
- ,
- ,
- ,
- ,
-];
-
-function buildRoadPaths(): Vec2[][] {
-  const rng = createRng(WORLD_SEED ^ 0x9e3779b9);
-  const paths: Vec2[][] = [];
-  for (const [i, j] of ROAD_EDGES) {
-    const A = POI_DEFS[i], B = POI_DEFS[j];
-    const len = Math.hypot(B.x - A.x, B.z - A.z);
-    const ux = (B.x - A.x) / len, uz = (B.z - A.z) / len;
-    const sx = A.x + ux * A.flatRadius * 0.85, sz = A.z + uz * A.flatRadius * 0.85;
-    const ex = B.x - ux * B.flatRadius * 0.85, ez = B.z - uz * B.flatRadius * 0.85;
-    const segLen = Math.hypot(ex - sx, ez - sz);
-    const n = Math.max(2, Math.ceil(segLen / 55));
-    const bend = (rng() - 0.5) * 2 * segLen * 0.07;
-    const nx = -uz, nz = ux;
-    const pts: Vec2[] = [];
-    for (let k = 0; k <= n; k++) {
-      const t = k / n;
-      const lat = bend * Math.sin(Math.PI * t) + (k > 0 && k < n ? (rng() - 0.5) * 6 : 0);
-      let px = lerp(sx, ex, t) + nx * lat;
-      let pz = lerp(sz, ez, t) + nz * lat;
-      let guard = 0;
-      while (approxShoreDistance(px, pz) < ROAD_SHORE_CLEARANCE && guard < 40) {
-        px *= 0.95; pz *= 0.95; guard++;
-      }
-      pts.push({ x: px, z: pz });
-    }
-    paths.push(pts);
-  }
-  return paths;
-}
-
-export const ROAD_PATHS: Vec2[][] = buildRoadPaths();
-
-export const ROADS: RoadSegment[] = (() => {
-  const out: RoadSegment[] = [];
-  for (const path of ROAD_PATHS) {
-    for (let i = 0; i < path.length - 1; i++) {
-      out.push({ a: path[i], b: path[i + 1], width: ROAD_WIDTH });
-    }
-  }
-  return out;
-})();
-
-const ROAD_BOXES = ROADS.map((s) => ({
-  minX: Math.min(s.a.x, s.b.x), maxX: Math.max(s.a.x, s.b.x),
-  minZ: Math.min(s.a.z, s.b.z), maxZ: Math.max(s.a.z, s.b.z),
-}));
-
-function distToSegment(px: number, pz: number, a: Vec2, b: Vec2): number {
-  const abx = b.x - a.x, abz = b.z - a.z;
-  const l2 = abx * abx + abz * abz;
-  const t = l2 === 0 ? 0 : clamp(((px - a.x) * abx + (pz - a.z) * abz) / l2, 0, 1);
-  return Math.hypot(px - (a.x + abx * t), pz - (a.z + abz * t));
-}
-
-export function distToRoad(x: number, z: number): number {
-  let best = Infinity;
-  for (let i = 0; i < ROADS.length; i++) {
-    const bx = ROAD_BOXES[i];
-    const ddx = Math.max(bx.minX - x, 0, x - bx.maxX);
-    const ddz = Math.max(bx.minZ - z, 0, z - bx.maxZ);
-    if (Math.hypot(ddx, ddz) >= best) continue;
-    const d = distToSegment(x, z, ROADS[i].a, ROADS[i].b);
-    if (d < best) best = d;
-  }
-  return best;
-}
-
-export function isOnRoad(x: number, z: number, margin = 0): boolean {
-  return distToRoad(x, z) < ROAD_WIDTH / 2 + margin;
-}
-
-// ───────────── Цвет земли ─────────────
-const C_WATER_SHALLOW = 0x4fa3d9;
-const C_GRASS_LOW = 0x5b9a3c;
-const C_GRASS_HIGH = 0x3f7a35;
-const C_ROCK = 0x7d776b;
-const C_PAD_GAS = 0x8c8a82;
-const C_PAD_LUMBER = 0x8a6f4d;
-
-function lerpColor(a: number, b: number, t: number): number {
-  const ar = (a >> 16) & 255, ag = (a >> 8) & 255, ab = a & 255;
-  const br = (b >> 16) & 255, bg = (b >> 8) & 255, bb = b & 255;
-  return (Math.round(lerp(ar, br, t)) << 16) | (Math.round(lerp(ag, bg, t)) << 8) | Math.round(lerp(ab, bb, t));
-}
-
-function shade(c: number, f: number): number {
-  const r = clamp(Math.round(((c >> 16) & 255) * f), 0, 255);
-  const g = clamp(Math.round(((c >> 8) & 255) * f), 0, 255);
-  const b = clamp(Math.round((c & 255) * f), 0, 255);
-  return (r << 16) | (g << 8) | b;
-}
-
-export function getTerrainColor(x: number, z: number): number {
-  const s = coastS(x, z);
-  if (s <= 0) {
-    const depth = clamp((-s * 70) / 12, 0, 1);
-    return lerpColor(C_WATER_SHALLOW, COLORS.WATER, depth);
-  }
-  const h = getHeight(x, z);
-  const n = valueNoise(x * 0.05, z * 0.05, 606);
-
-  let col: number;
-  if (h < BEACH_MAX_HEIGHT) {
-    col = shade(COLORS.BEACH, 0.96 + n * 0.06);
-  } else {
-    let grass = lerpColor(C_GRASS_LOW, C_GRASS_HIGH, smoothstep(5, 25, h));
-    grass = shade(grass, 0.92 + n * 0.16);
-    const slope = getSlope(x, z);
-    grass = lerpColor(grass, C_ROCK, smoothstep(0.6, 0.95, slope));
-    col = lerpColor(shade(COLORS.BEACH, 0.96 + n * 0.06), grass, smoothstep(BEACH_MAX_HEIGHT, 4.5, h));
-  }
-
-  for (const p of POI_DEFS) {
-    const d = Math.hypot(x - p.x, z - p.z);
-    if (d < p.flatRadius + 2) {
-      const padT = 1 - smoothstep(p.flatRadius - 1, p.flatRadius + 2, d);
-col = lerpColor(col, p.kind === 'gas_station' ? C_PAD_GAS : C_PAD_LUMBER, padT);
-}
-}
-const rd = distToRoad(x, z);
-if (rd < ROAD_WIDTH / 2 + 0.6) {
-const roadT = 1 - smoothstep(ROAD_WIDTH / 2 - 0.5, ROAD_WIDTH / 2 + 0.5, rd);
-col = lerpColor(col, shade(COLORS.ROAD, 0.95 + n * 0.1), roadT);
-}
-return col;
-}
-// ───────────── Свободная земля и точки спавна ─────────────
-export function isFreeGround(x: number, z: number, radius: number): boolean {
-if (Math.abs(x) > HALF || Math.abs(z) > HALF) return false;
-if (isWater(x, z)) return false;
-if (isOnRoad(x, z, radius + 1.5)) return false;
-if (insideAnyPad(x, z, radius + 2)) return false;
-return true;
-}
-function rngRange(rng: () => number, a: number, b: number): number { return a + (b - a) * rng(); }
-function rngInt(rng: () => number, a: number, b: number): number { return a + Math.floor(rng() * (b - a + 1)); }
-export function randomBeachPoint(rng: () => number): Vec3 {
-for (let attempt = 0; attempt < 50; attempt++) {
-const ang = rng() * Math.PI * 2;
-const ca = Math.cos(ang), sa = Math.sin(ang);
-const rMax = islandRadius(ang) * 1.1;
-let d0 = -1;
-for (let d = rMax; d > 0; d -= 3) {
-if (!isWater(ca * d, sa * d)) { d0 = d; break; }
-}
-if (d0 < 0) continue;
-const d = d0 - 2 - rng() * 30;
-const x = ca * d, z = sa * d;
-const h = getHeight(x, z);
-if (!isWater(x, z) && h >= 0.6 && h < BEACH_MAX_HEIGHT && !insideAnyPad(x, z, 2)) {
-return { x, y: h, z };
-}
-}
-return { x: 0, y: getHeight(0, 0), z: 0 };
-}
-export function randomLandPoint(rng: () => number, minShore = 60, tries = 300): Vec3 | null {
-for (let i = 0; i < tries; i++) {
-const x = rngRange(rng, -1450, 1450), z = rngRange(rng, -1450, 1450);
-if (approxShoreDistance(x, z) < minShore) continue;
-if (!isFreeGround(x, z, 1)) continue;
-const h = getHeight(x, z);
-if (h < BEACH_MAX_HEIGHT + 0.5) continue;
-return { x, y: h, z };
-}
-return null;
-}
-// ───────────── Ящики и лут ─────────────
-interface LootEntry { id: ItemId; min: number; max: number; weight: number; }
-const LOOT_TABLES: Record<CrateTier, LootEntry[]> = {
-normal: [
-{ id: 'wood',     min: 20, max: 60, weight: 30 },
-{ id: 'stone',    min: 15, max: 40, weight: 20 },
-{ id: 'cloth',    min: 3,  max: 8,  weight: 15 },
-{ id: 'scrap',    min: 3,  max: 10, weight: 15 },
-{ id: 'coal',     min: 2,  max: 6,  weight: 8 },
-{ id: 'iron_ore', min: 5,  max: 15, weight: 8 },
-{ id: 'bandage',  min: 1,  max: 2,  weight: 4 },
-{ id: 'arrow',    min: 3,  max: 9,  weight: 3 },
-],
-red: [
-{ id: 'scrap',       min: 10, max: 30, weight: 25 },
-{ id: 'iron_ingot',  min: 10, max: 30, weight: 20 },
-{ id: 'gunpowder',   min: 4,  max: 12, weight: 12 },
-{ id: 'leather',     min: 5,  max: 15, weight: 12 },
-{ id: 'sulfur_ore',  min: 10, max: 25, weight: 10 },
-{ id: 'bullet',      min: 3,  max: 10, weight: 10 },
-{ id: 'bandage',     min: 1,  max: 3,  weight: 6 },
-{ id: 'coal',        min: 5,  max: 15, weight: 5 },
-],
-military: [
-{ id: 'mvk_ingot',    min: 2,  max: 8,  weight: 14 },
-{ id: 'iron_ingot',   min: 20, max: 50, weight: 18 },
-{ id: 'scrap',        min: 25, max: 60, weight: 18 },
-{ id: 'gunpowder',    min: 10, max: 25, weight: 14 },
-{ id: 'bullet',       min: 8,  max: 20, weight: 16 },
-{ id: 'sulfur_ingot', min: 10, max: 30, weight: 10 },
-{ id: 'rocket',       min: 1,  max: 1,  weight: 3 },
-],
+export type ItemId =
+| 'wood' | 'stone' | 'iron_ore' | 'sulfur_ore' | 'mvk_ore'
+| 'iron_ingot' | 'sulfur_ingot' | 'mvk_ingot'
+| 'coal' | 'gunpowder' | 'cloth' | 'leather' | 'scrap'
+| 'cobblestone' | 'stone_axe' | 'iron_axe' | 'iron_pickaxe'
+| 'bow' | 'arrow' | 'revolver' | 'rifle' | 'ak' | 'bullet'
+| 'rocket' | 'rocket_launcher'
+| 'building_plan' | 'hammer' | 'tc' | 'storage_box' | 'furnace' | 'workbench' | 'ladder'
+| 'door_wood' | 'door_iron' | 'door_mvk'
+| 'bandage' | 'splint'
+| 'leather_helmet' | 'leather_chest' | 'iron_helmet' | 'iron_chest';
+export const STACK_SIZE: Record<ItemId, number> = {
+wood: 1000, stone: 1000, iron_ore: 1000, sulfur_ore: 1000, mvk_ore: 1000,
+iron_ingot: 1000, sulfur_ingot: 1000, mvk_ingot: 1000,
+coal: 1000, gunpowder: 1000, cloth: 1000, leather: 1000, scrap: 1000,
+cobblestone: 1, stone_axe: 1, iron_axe: 1, iron_pickaxe: 1,
+bow: 1, arrow: 64, revolver: 1, rifle: 1, ak: 1, bullet: 64,
+rocket: 5, rocket_launcher: 1,
+building_plan: 1, hammer: 1, tc: 1, storage_box: 1, furnace: 1, workbench: 1, ladder: 5,
+door_wood: 1, door_iron: 1, door_mvk: 1,
+bandage: 5, splint: 1,
+leather_helmet: 1, leather_chest: 1, iron_helmet: 1, iron_chest: 1,
 };
-const CRATE_ITEM_COUNT: Record<CrateTier, [number, number]> = {
-normal:,
-red:,
-military:,
+export const HP_ITEMS: readonly ItemId[] = ['door_wood', 'door_iron', 'door_mvk'];
+export interface ItemStack {
+id: ItemId;
+count: number;
+hp?: number;
+}
+export const ITEM_NAME_RU: Record<ItemId, string> = {
+wood: 'Дерево', stone: 'Камень', iron_ore: 'Сырое железо', sulfur_ore: 'Сырая сера', mvk_ore: 'Сырой МВК',
+iron_ingot: 'Плав. железо', sulfur_ingot: 'Плав. сера', mvk_ingot: 'Плав. МВК',
+coal: 'Уголь', gunpowder: 'Порох', cloth: 'Ткань', leather: 'Кожа', scrap: 'Скрап',
+cobblestone: 'Булыжник', stone_axe: 'Кам. топор', iron_axe: 'Жел. топор', iron_pickaxe: 'Жел. кирка',
+bow: 'Лук', arrow: 'Стрела', revolver: 'Револьвер', rifle: 'Винтовка', ak: 'Калаш', bullet: 'Патрон',
+rocket: 'Ракета', rocket_launcher: 'Ракетница',
+building_plan: 'План строительства', hammer: 'Киянка', tc: 'Шкаф TC', storage_box: 'Ящик хранения',
+furnace: 'Печка', workbench: 'Верстак', ladder: 'Лестница',
+door_wood: 'Дер. дверь', door_iron: 'Жел. дверь', door_mvk: 'МВК-дверь',
+bandage: 'Бинт', splint: 'Спалка',
+leather_helmet: 'Кож. шлем', leather_chest: 'Кож. нагрудник', iron_helmet: 'Жел. шлем', iron_chest: 'Жел. нагрудник',
 };
-function rollCrateSlots(tier: CrateTier, rng: () => number): (ItemStack | null)[] {
-const slots = new Array<ItemStack | null>(WORLD.CRATE_MAX_ITEMS).fill(null);
-const [lo, hi] = CRATE_ITEM_COUNT[tier];
-const n = Math.min(WORLD.CRATE_MAX_ITEMS, rngInt(rng, lo, hi));
-const pool = LOOT_TABLES[tier].slice();
-for (let i = 0; i < n && pool.length > 0; i++) {
-const total = pool.reduce((s, e) => s + e.weight, 0);
-let roll = rng() * total;
-let idx = 0;
-for (; idx < pool.length - 1; idx++) {
-roll -= pool[idx].weight;
-if (roll < 0) break;
+export const INVENTORY = {
+HOTBAR_SLOTS: 6,
+BACKPACK_SLOTS: 10,
+ARMOR_SLOTS: 2,
+START_ITEMS: [{ id: 'cobblestone', count: 1 }] as ItemStack[],
+} as const;
+export type ArmorSlot = 'head' | 'body';
+export type ArmorSlots = Record<ArmorSlot, ItemStack | null>;
+export interface Inventory {
+hotbar: (ItemStack | null)[];
+backpack: (ItemStack | null)[];
+armor: ArmorSlots;
+selected: number;
 }
-const e = pool.splice(idx, 1)[0];
-const count = Math.min(STACK_SIZE[e.id], rngInt(rng, e.min, e.max));
-slots[i] = { id: e.id, count };
+export interface LootBag {
+id: EntityId;
+pos: Vec3;
+items: ItemStack[];
+ttl: number;
 }
-return slots;
+export const PLAYER = {
+WALK_SPEED: 5.4,
+SPRINT_SPEED: 10.8,
+MAX_HP: 100,
+KILL_HEAL: 10,
+RADIUS: 0.4,
+HEIGHT: 1.8,
+} as const;
+export interface PlayerState {
+id: EntityId;
+name: string;
+pos: Vec3;
+vel: Vec3;
+yaw: number;
+pitch: number;
+hp: number;
+alive: boolean;
+sprinting: boolean;
+inventory: Inventory;
+learned: ItemId[];
+isAdmin: boolean;
+flying: boolean;
+splintCooldownUntil: number;
+attackCooldownUntil: number;
+gatherCooldownUntil: number;
+reloadUntil: number;
 }
-export function takeCrateItem(crate: Crate, index: number): ItemStack | null {
-const item = crate.slots[index] ?? null;
-if (!item) return null;
-crate.slots[index] = null;
-crate.looted = crate.slots.every((s) => s === null);
-return item;
+export type NodeKind = 'tree' | 'rock' | 'iron' | 'sulfur' | 'mvk' | 'cloth_bush';
+export const NODE_HP: Record<NodeKind, number> = {
+tree: 120, rock: 50, iron: 60, sulfur: 50, mvk: 10, cloth_bush: 10,
+};
+export const NODE_SIZE_SCALE: Record<NodeKind, number> = {
+tree: 1, rock: 1, iron: 1, sulfur: 1, mvk: 1, cloth_bush: 1 / 3,
+};
+export const NODE_DROP: Record<NodeKind, ItemId> = {
+tree: 'wood', rock: 'stone', iron: 'iron_ore', sulfur: 'sulfur_ore', mvk: 'mvk_ore', cloth_bush: 'cloth',
+};
+export interface ResourceNode {
+id: EntityId;
+kind: NodeKind;
+pos: Vec2;
+hp: number;
+maxHp: number;
+alive: boolean;
 }
-// ───────────── Бочки ─────────────
-export function breakBarrel(barrel: Barrel): number {
-if (!barrel.alive) return 0;
-barrel.alive = false;
-return barrel.scrap;
+export type GatherToolId = 'cobblestone' | 'stone_axe' | 'iron_axe' | 'iron_pickaxe';
+export const GATHER_COOLDOWN: Record<GatherToolId, number> = {
+cobblestone: 3.4, stone_axe: 2.7, iron_axe: 2.0, iron_pickaxe: 2.0,
+};
+export const GATHER_YIELD: Record<GatherToolId, Partial<Record<NodeKind, number>>> = {
+cobblestone:  { tree: 6, rock: 10, iron: 6, sulfur: 5, mvk: 1, cloth_bush: 1 },
+stone_axe:    { tree: 6, rock: 10, iron: 6, sulfur: 5, mvk: 1, cloth_bush: 1 },
+iron_pickaxe: { rock: 15, iron: 15, sulfur: 10, mvk: 3 },
+iron_axe:     { tree: 12 },
+};
+export const FURNACE = {
+RAW_SLOTS: 2,
+FUEL_SLOTS: 1,
+OUTPUT_SLOTS: 4,
+TOTAL_SLOTS: 7,
+SMELT_INTERVAL: 1,
+COST: { stone: 50 },
+} as const;
+export const SMELT_RECIPES: Partial<Record<ItemId, ItemId>> = {
+iron_ore: 'iron_ingot', sulfur_ore: 'sulfur_ingot', mvk_ore: 'mvk_ingot',
+};
+export interface FurnaceState {
+id: EntityId;
+pos: Vec3;
+raw: (ItemStack | null)[];
+fuel: (ItemStack | null)[];
+output: (ItemStack | null)[];
+smeltTimer: number;
+nextRawIndex: number;
+paused: boolean;
 }
-// ───────────── Добыча нод ─────────────
-export interface HarvestResult {
+export type Cost = Partial<Record<ItemId, number>>;
+export interface CraftRecipe {
+result: ItemId;
+resultCount: number;
+cost: Cost;
+needsWorkbench: boolean;
+}
+export const CRAFT_RECIPES: CraftRecipe[] = [
+{ result: 'stone_axe',     resultCount: 1, cost: { wood: 60, stone: 30 }, needsWorkbench: false },
+{ result: 'bow',           resultCount: 1, cost: { wood: 80 }, needsWorkbench: false },
+{ result: 'arrow',         resultCount: 3, cost: { wood: 25, stone: 10 }, needsWorkbench: false },
+{ result: 'gunpowder',     resultCount: 1, cost: { sulfur_ingot: 1, coal: 1 }, needsWorkbench: false },
+{ result: 'building_plan', resultCount: 1, cost: { wood: 10 }, needsWorkbench: false },
+{ result: 'hammer',        resultCount: 1, cost: { wood: 20 }, needsWorkbench: false },
+{ result: 'tc',            resultCount: 1, cost: { wood: 100 }, needsWorkbench: false },
+{ result: 'storage_box',   resultCount: 1, cost: { wood: 100 }, needsWorkbench: false },
+{ result: 'furnace',       resultCount: 1, cost: { stone: 50 }, needsWorkbench: false },
+{ result: 'workbench',     resultCount: 1, cost: { scrap: 50, wood: 100, iron_ingot: 50 }, needsWorkbench: false },
+{ result: 'ladder',        resultCount: 1, cost: { wood: 20 }, needsWorkbench: false },
+{ result: 'door_wood',     resultCount: 1, cost: { wood: 60 }, needsWorkbench: false },
+{ result: 'bandage',       resultCount: 1, cost: { cloth: 10 }, needsWorkbench: false },
+{ result: 'splint',        resultCount: 1, cost: { cloth: 10 }, needsWorkbench: false },
+];
+export const SPLINT_COOLDOWN = 30;
+export interface LearnRecipe {
 item: ItemId;
+scrapCost: number;
+craftCost: Cost;
+craftCount: number;
+}
+export const LEARN_RECIPES: LearnRecipe[] = [
+{ item: 'bullet',          scrapCost: 20,  craftCost: { gunpowder: 2, iron_ingot: 2 }, craftCount: 1 },
+{ item: 'iron_axe',        scrapCost: 25,  craftCost: { iron_ingot: 30, wood: 30 }, craftCount: 1 },
+{ item: 'iron_pickaxe',    scrapCost: 25,  craftCost: { iron_ingot: 30, wood: 30 }, craftCount: 1 },
+{ item: 'leather_helmet',  scrapCost: 15,  craftCost: { cloth: 10, leather: 30 }, craftCount: 1 },
+{ item: 'leather_chest',   scrapCost: 20,  craftCost: { cloth: 20, leather: 30 }, craftCount: 1 },
+{ item: 'door_iron',       scrapCost: 40,  craftCost: { iron_ingot: 120 }, craftCount: 1 },
+{ item: 'door_mvk',        scrapCost: 100, craftCost: { mvk_ingot: 30 }, craftCount: 1 },
+{ item: 'revolver',        scrapCost: 50,  craftCost: { iron_ingot: 60, wood: 40 }, craftCount: 1 },
+{ item: 'iron_helmet',     scrapCost: 60,  craftCost: { mvk_ingot: 10, iron_ingot: 40 }, craftCount: 1 },
+{ item: 'iron_chest',      scrapCost: 75,  craftCost: { mvk_ingot: 10, iron_ingot: 60 }, craftCount: 1 },
+{ item: 'rifle',           scrapCost: 125, craftCost: { mvk_ingot: 20, iron_ingot: 90 }, craftCount: 1 },
+{ item: 'ak',              scrapCost: 150, craftCost: { mvk_ingot: 30, iron_ingot: 100 }, craftCount: 1 },
+{ item: 'rocket',          scrapCost: 150, craftCost: { sulfur_ingot: 200 }, craftCount: 1 },
+{ item: 'rocket_launcher', scrapCost: 200, craftCost: { iron_ingot: 120, mvk_ingot: 20 }, craftCount: 1 },
+];
+export const BUILD = {
+GRID: 3,
+HEIGHT: 3,
+MAX_LEVEL: 4,
+TC_RADIUS: 24,
+TC_SLOTS: 10,
+STORAGE_SLOTS: 10,
+} as const;
+export type BuildKind = 'foundation' | 'wall' | 'doorway' | 'roof' | 'stairs';
+export type BuildGrade = 'wood' | 'stone' | 'iron' | 'mvk';
+export const GRADE_ORDER: readonly BuildGrade[] = ['wood', 'stone', 'iron', 'mvk'];
+export const BUILD_COST_WOOD: Record<BuildKind, number> = {
+foundation: 60, wall: 40, doorway: 40, roof: 40, stairs: 20,
+};
+export const BUILD_HP: Record<Exclude<BuildKind, 'stairs'>, [number, number, number, number]> = {
+foundation:,
+wall:,
+doorway:,
+roof:,
+};
+export const STAIRS_HP = 200;
+export const UPGRADE_COST: Record<Exclude<BuildGrade, 'wood'>, Cost> = {
+stone: { stone: 25 },
+iron:  { iron_ingot: 30 },
+mvk:   { mvk_ingot: 10 },
+};
+export type DoorGrade = 'wood' | 'iron' | 'mvk';
+export const DOOR_HP: Record<DoorGrade, number> = { wood: 200, iron: 500, mvk: 1000 };
+export const DOOR_ITEM: Record<DoorGrade, ItemId> = { wood: 'door_wood', iron: 'door_iron', mvk: 'door_mvk' };
+export interface BuildPiece {
+id: EntityId;
+kind: BuildKind;
+grade: BuildGrade;
+gx: number;
+gz: number;
+level: number;
+rot: 0 | 1 | 2 | 3;
+hp: number;
+maxHp: number;
+ownerId: EntityId;
+tcId: EntityId | null;
+}
+export interface DoorPublic {
+id: EntityId;
+pieceId: EntityId;
+grade: DoorGrade;
+hp: number;
+maxHp: number;
+open: boolean;
+locked: boolean;
+}
+export interface DoorState extends DoorPublic {
+lockCode: string | null;
+authorized: EntityId[];
+}
+export interface TcState {
+id: EntityId;
+pos: Vec3;
+ownerId: EntityId;
+radius: number;
+slots: (ItemStack | null)[];
+authorized: EntityId[];
+}
+export interface StorageBoxState {
+id: EntityId;
+pos: Vec3;
+slots: (ItemStack | null)[];
+}
+export type ArmorTier = 'none' | 'leather' | 'iron';
+export type HitZone = 'head' | 'body';
+export type WeaponId = 'ak' | 'rifle' | 'revolver' | 'bow' | 'rocket_launcher';
+export const GUN_DAMAGE: Record<'ak' | 'rifle', Record<ArmorTier, [number, number]>> = {
+ak:    { none:,  leather:, iron: [30, 20] },
+rifle: { none:, leather:, iron: [50, 35] },
+};
+export const BOW_DAMAGE = 50;
+export const REVOLVER_DAMAGE = 35;
+export const ARROW_GRAVITY = 9.8;
+export const LAUNCHER = {
+RELOAD_TIME: 3,
+CHECK_TIME: 1,
+} as const;
+export const EXPLOSION = {
+BASE_DAMAGE: 250,
+SPLASH_RADIUS: 3.8,
+LINEAR_FALLOFF: true,
+REQUIRE_LINE_OF_SIGHT: true,
+} as const;
+export type DamageSource =
+| { kind: 'player'; id: EntityId }
+| { kind: 'bot'; id: EntityId }
+| { kind: 'boar'; id: EntityId }
+| { kind: 'explosion'; id: EntityId }
+| { kind: 'world' };
+export interface DamageEvent {
+targetKind: 'player' | 'bot' | 'boar' | 'build' | 'door';
+targetId: EntityId;
 amount: number;
-depleted: boolean;
+zone?: HitZone;
+source: DamageSource;
 }
-export function canHarvest(kind: NodeKind, tool: GatherToolId): boolean {
-return (GATHER_YIELD[tool][kind] ?? 0) > 0;
+export interface Projectile {
+id: EntityId;
+kind: 'arrow' | 'rocket';
+pos: Vec3;
+vel: Vec3;
+ownerId: EntityId;
+ttl: number;
 }
-export function harvestNode(node: ResourceNode, tool: GatherToolId): HarvestResult | null {
-if (!node.alive || node.hp <= 0) return null;
-const perHit = GATHER_YIELD[tool][node.kind];
-if (!perHit) return null;
-const amount = Math.min(perHit, node.hp);
-node.hp -= amount;
-const depleted = node.hp <= 0;
-if (depleted) {
-node.hp = 0;
-node.alive = false;
+export const BOT = {
+COUNT: 10,
+SPEED: 3.6,
+AGGRO_MIN: 10,
+AGGRO_MAX: 15,
+LEASH: 30,
+MAX_HP: 100,
+BEACH_SPAWN_SHARE: 0.5,
+} as const;
+export type BotState = 'idle' | 'wander' | 'chase' | 'attack' | 'flee' | 'dead';
+export interface BotEntity {
+id: EntityId;
+name: string;
+pos: Vec3;
+yaw: number;
+hp: number;
+state: BotState;
+targetId: EntityId | null;
+spawnPos: Vec2;
+weapon: WeaponId | null;
+armor: ArmorSlots;
+inventory: ItemStack[];
+level: number;
+alive: boolean;
 }
-return { item: NODE_DROP[node.kind], amount, depleted };
+export const BOAR = {
+SPEED: 6.24,
+DAMAGE: 10,
+ATTACK_INTERVAL: 2,
+MAX_HP: 60,
+CARCASS_CLOTH: 20,
+CARCASS_LEATHER: 30,
+CARCASS_TTL: 300,
+} as const;
+export interface BoarEntity {
+id: EntityId;
+pos: Vec3;
+yaw: number;
+hp: number;
+alive: boolean;
+targetId: EntityId | null;
+attackTimer: number;
 }
-export function nearestAliveNode(nodes: ResourceNode[], x: number, z: number, maxDist: number): ResourceNode | null {
-let best: ResourceNode | null = null;
-let bestD = maxDist;
-for (const n of nodes) {
-if (!n.alive) continue;
-const d = Math.hypot(n.pos.x - x, n.pos.z - z) - NODE_RADIUS[n.kind];
-if (d < bestD) { bestD = d; best = n; }
+export interface Carcass {
+id: EntityId;
+pos: Vec3;
+clothLeft: number;
+leatherLeft: number;
+ttl: number;
 }
-return best;
+export const ADMIN_KEYS: readonly string[] = ['admin1', 'admin2'];
+export type AdminCommand =
+| { cmd: 'tp'; target: string }
+| { cmd: 'tphere'; target: string }
+| { cmd: 'give'; item: ItemId; count: number }
+| { cmd: 'fly' };
+export interface ChatMessage {
+id: number;
+author: string;
+text: string;
+time: number;
 }
-// ───────────── Генерация содержимого мира ─────────────
-export interface WorldContent {
+export function isCommandLine(text: string): boolean {
+return text.startsWith('/');
+}
+export type ClientMsg =
+| { t: 'input'; seq: number; dx: number; dz: number; yaw: number; pitch: number; sprint: boolean; jump: boolean }
+| { t: 'attack'; weapon: WeaponId | GatherToolId; targetId?: EntityId }
+| { t: 'select'; slot: number }
+| { t: 'move_item'; from: SlotRef; to: SlotRef; count?: number }
+| { t: 'drop'; from: SlotRef; count?: number }
+| { t: 'craft'; item: ItemId }
+| { t: 'learn'; item: ItemId }
+| { t: 'place'; kind: BuildKind | 'furnace' | 'tc' | 'storage_box' | 'workbench'; gx: number; gz: number; level: number; rot: number }
+| { t: 'place_door'; pieceId: EntityId; from: SlotRef }
+| { t: 'upgrade'; pieceId: EntityId; grade: Exclude<BuildGrade, 'wood'> }
+| { t: 'door'; doorId: EntityId; action: 'open' | 'close' | 'lock' | 'unlock' | 'remove'; code?: string }
+| { t: 'use'; item: ItemId }
+| { t: 'chat'; text: string }
+| { t: 'command'; text: string };
+export type SlotRef =
+| { area: 'hotbar' | 'backpack' | 'armor'; index: number }
+| { area: 'container'; containerId: EntityId; index: number }
+| { area: 'furnace'; furnaceId: EntityId; part: 'raw' | 'fuel' | 'output'; index: number }
+| { area: 'carcass'; carcassId: EntityId; part: 'cloth' | 'leather' };
+export type ServerMsg =
+| { t: 'snapshot'; state: WorldSnapshot }
+| { t: 'chat'; msg: ChatMessage }
+| { t: 'system'; text: string }
+| { t: 'kill'; killer: string; victim: string };
+export interface WorldState {
+time: number;
+phase: Phase;
 pois: Poi[];
 roads: RoadSegment[];
+nodes: ResourceNode[];
 barrels: Barrel[];
 crates: Crate[];
-nodes: ResourceNode[];
+bags: LootBag[];
+carcasses: Carcass[];
+furnaces: FurnaceState[];
+pieces: BuildPiece[];
+doors: DoorState[];
+tcs: TcState[];
+boxes: StorageBoxState[];
+players: PlayerState[];
+bots: BotEntity[];
+boars: BoarEntity[];
+projectiles: Projectile[];
 nextId: EntityId;
 }
-function nodeAccepts(
-kind: NodeKind, x: number, z: number, h: number, shore: number, slope: number, rng: () => number,
-): boolean {
-switch (kind) {
-case 'tree': {
-if (h < 3.6 || slope > 0.55) return false;
-const dens = fbm(x * 0.005, z * 0.005, 505, 3);
-return rng() < 0.08 + 0.92 * smoothstep(0.42, 0.62, dens);
+export type WorldSnapshot = Omit<WorldState, 'doors'> & { doors: DoorPublic[] };
+export function dayPhaseAt(t: number): Phase {
+const total = DAY_CYCLE.DAY_SECONDS + DAY_CYCLE.NIGHT_SECONDS;
+const m = ((t % total) + total) % total;
+return m < DAY_CYCLE.DAY_SECONDS ? 'day' : 'night';
 }
-case 'rock':       return h >= 0.6 && slope < 1.2;
-case 'iron':       return shore >= 150 && slope < 1.0;
-case 'sulfur':     return shore >= 250 && h >= 8;
-case 'mvk':        return shore >= 350 && h >= 10 && slope < 1.0;
-case 'cloth_bush': return h >= 0.6 && slope < 0.6;
+export function isHpItem(id: ItemId): boolean {
+return HP_ITEMS.includes(id);
 }
+export function canMerge(a: ItemStack, b: ItemStack): boolean {
+return a.id === b.id && !isHpItem(a.id) && a.hp === undefined && b.hp === undefined;
 }
-const NODE_SPAWN_ORDER: NodeKind[] = ['mvk', 'sulfur', 'iron', 'rock', 'cloth_bush', 'tree'];
-export function generateWorld(seed = 1337): WorldContent {
-const rng = createRng(seed);
-let nextId: EntityId = 1;
-const newId = (): EntityId => nextId++;
-const pois: Poi[] = POI_DEFS.map((d) => ({
-id: newId(),
-kind: d.kind,
-pos: { x: d.x, z: d.z },
-flatRadius: d.flatRadius,
-safeZone: d.safeZone,
-hasRecycler: d.hasRecycler,
-}));
-const roads: RoadSegment[] = ROADS.map((s) => ({ a: { ...s.a }, b: { ...s.b }, width: s.width }));
-const barrels: Barrel[] = [];
-for (const path of ROAD_PATHS) {
-let carry = rngRange(rng, 30, 80);
-for (let i = 0; i < path.length - 1; i++) {
-const a = path[i], b = path[i + 1];
-const segLen = Math.hypot(b.x - a.x, b.z - a.z);
-if (segLen === 0) continue;
-const ux = (b.x - a.x) / segLen, uz = (b.z - a.z) / segLen;
-const nx = -uz, nz = ux;
-let pos = carry;
-while (pos < segLen) {
-const side = rng() < 0.5 ? -1 : 1;
-const off = ROAD_WIDTH / 2 + 2 + rng() * 1.5;
-const px = a.x + ux * pos + nx * side * off;
-const pz = a.z + uz * pos + nz * side * off;
-if (
-!isWater(px, pz) && getHeight(px, pz) >= 1 &&
-!insideAnyPad(px, pz, 1.5) && distToRoad(px, pz) >= ROAD_WIDTH / 2 + 1.2
-) {
-barrels.push({ id: newId(), pos: { x: px, z: pz }, scrap: WORLD.BARREL_SCRAP, alive: true });
+export function armorTierForZone(armor: ArmorSlots, zone: HitZone): ArmorTier {
+const item = armor[zone];
+if (!item) return 'none';
+if (item.id === 'iron_helmet' || item.id === 'iron_chest') return 'iron';
+if (item.id === 'leather_helmet' || item.id === 'leather_chest') return 'leather';
+return 'none';
 }
-pos += rngRange(rng, 70, 130);
-}
-carry = pos - segLen;
-}
-}
-const crates: Crate[] = [];
-const crateSpots: Vec2[] = [];
-const tooClose = (x: number, z: number, minDist: number): boolean =>
-crateSpots.some((c) => Math.hypot(c.x - x, c.z - z) < minDist);
-const addCrate = (tier: CrateTier, x: number, z: number): void => {
-crateSpots.push({ x, z });
-crates.push({ id: newId(), tier, pos: { x, z }, slots: rollCrateSlots(tier, rng), looted: false });
+export function toDoorPublic(d: DoorState): DoorPublic {
+return {
+id: d.id,
+pieceId: d.pieceId,
+grade: d.grade,
+hp: d.hp,
+maxHp: d.maxHp,
+open: d.open,
+locked: d.lockCode !== null,
 };
-for (const poi of pois) {
-if (poi.kind !== 'gas_station') continue;
-let placed = 0;
-for (let a = 0; a < 80 && placed < WORLD.CRATES_NORMAL_PER_GAS_STATION; a++) {
-const ang = rng() * Math.PI * 2;
-const rad = poi.flatRadius * rngRange(rng, 0.45, 0.75);
-const x = poi.pos.x + Math.cos(ang) * rad, z = poi.pos.z + Math.sin(ang) * rad;
-if (tooClose(x, z, 4)) continue;
-addCrate('normal', x, z);
-placed++;
-}
-}
-const mapNormal = WORLD.CRATES_NORMAL - WORLD.CRATES_NORMAL_PER_GAS_STATION * WORLD.GAS_STATION_COUNT;
-const placeOnMap = (tier: CrateTier, count: number, minShore: number, minSep: number): void => {
-let placed = 0;
-for (let a = 0; a < count * 80 && placed < count; a++) {
-const p = randomLandPoint(rng, minShore, 20);
-if (!p || tooClose(p.x, p.z, minSep)) continue;
-addCrate(tier, p.x, p.z);
-placed++;
-}
-};
-placeOnMap('normal', mapNormal, 60, 8);
-placeOnMap('red', WORLD.CRATES_RED, 150, 10);
-placeOnMap('military', WORLD.CRATES_MILITARY, 300, 12);
-const nodes: ResourceNode[] = [];
-const CELL = 6;
-const grid = new Map<number, Array<{ x: number; z: number; r: number }>>();
-const cellKey = (cx: number, cz: number): number => (cx + 1000) * 4096 + (cz + 1000);
-const spacingOk = (x: number, z: number, r: number): boolean => {
-const cx = Math.floor(x / CELL), cz = Math.floor(z / CELL);
-for (let dx = -1; dx <= 1; dx++) {
-for (let dz = -1; dz <= 1; dz++) {
-const list = grid.get(cellKey(cx + dx, cz + dz));
-if (!list) continue;
-for (const o of list) {
-if (Math.hypot(o.x - x, o.z - z) < o.r + r + 0.8) return false;
-}
-}
-}
-return true;
-};
-const occupy = (x: number, z: number, r: number): void => {
-const key = cellKey(Math.floor(x / CELL), Math.floor(z / CELL));
-const list = grid.get(key);
-if (list) list.push({ x, z, r });
-else grid.set(key, [{ x, z, r }]);
-};
-for (const kind of NODE_SPAWN_ORDER) {
-const target = WORLD_GEN.NODE_COUNT[kind];
-const radius = NODE_RADIUS[kind];
-let placed = 0;
-for (let a = 0; a < target * 80 && placed < target; a++) {
-const x = rngRange(rng, -1450, 1450), z = rngRange(rng, -1450, 1450);
-if (isWater(x, z)) continue;
-if (!isFreeGround(x, z, radius)) continue;
-const h = getHeight(x, z);
-if (h < 0.4) continue;
-const shore = approxShoreDistance(x, z);
-const slope = getSlope(x, z);
-if (!nodeAccepts(kind, x, z, h, shore, slope, rng)) continue;
-if (!spacingOk(x, z, radius)) continue;
-occupy(x, z, radius);
-nodes.push({
-id: newId(),
-kind,
-pos: { x, z },
-hp: NODE_HP[kind],
-maxHp: NODE_HP[kind],
-alive: true,
-});
-placed++;
-}
-}
-return { pois, roads, barrels, crates, nodes, nextId };
 }
