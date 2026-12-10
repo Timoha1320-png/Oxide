@@ -2552,3 +2552,82 @@ const openSet = (v: boolean): void => {
 };
 bSet.addEventListener('pointerdown', (e) => { e.stopPropagation(); e.preventDefault(); openSet(dSet.style.right !== '0px'); });
 $('xSet').addEventListener('pointerdown', (e) => { e.stopPropagation(); e.preventDefault(); openSet(false); });
+const admItem = $<HTMLSelectElement>('admItem');
+for (const id of Object.keys(STACK_SIZE) as ItemId[]) admItem.add(new Option(`${nameRu(id)} (${id})`, id));
+
+const HUD_KEY = 'oxide_hud_v1';
+type HudAdj = { x: number; y: number; s: number };
+const hudAdj: Record<string, HudAdj> = JSON.parse(localStorage.getItem(HUD_KEY) || '{}');
+const applyHud = (): void => {
+  for (const id of ['bAttack', 'bUse', 'bJump', 'bSprint', 'menu']) {
+    const a = hudAdj[id];
+    $(id).style.transform = a ? `translate(${a.x}px,${a.y}px) scale(${a.s})` : '';
+  }
+};
+applyHud();
+
+let fpsOn = false;
+let fpsN = 0;
+let fpsT = performance.now();
+const fpsTick = (now: number): void => {
+  requestAnimationFrame(fpsTick);
+  if (!fpsOn) return;
+  fpsN++;
+  if (now - fpsT >= 500) {
+    fpsEl.textContent = `FPS: ${Math.round((fpsN * 1000) / (now - fpsT))}`;
+    fpsN = 0;
+    fpsT = now;
+  }
+};
+requestAnimationFrame(fpsTick);
+
+window.addEventListener('keydown', (e) => {
+  if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) e.stopImmediatePropagation();
+}, true);
+
+dSet.addEventListener('click', (e) => {
+  const b = (e.target as HTMLElement).closest('button');
+  if (!b) return;
+  if (b.dataset.st) {
+    $('tabGfx').style.display = b.dataset.st === 'gfx' ? 'block' : 'none';
+    $('tabHud').style.display = b.dataset.st === 'hud' ? 'block' : 'none';
+    $('tabAdm').style.display = b.dataset.st === 'adm' ? 'block' : 'none';
+  } else if (b.dataset.pr) {
+    renderer.setPixelRatio(Number(b.dataset.pr));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  } else if (b.dataset.fog) {
+    const fog = scene.fog as THREE.Fog;
+    fog.far = Number(b.dataset.fog);
+    fog.near = Math.round(fog.far * 0.35);
+  } else if (b.id === 'tFps') {
+    fpsOn = !fpsOn;
+    fpsEl.style.display = fpsOn ? 'block' : 'none';
+    b.textContent = `FPS: ${fpsOn ? 'вкл' : 'выкл'}`;
+  } else if (b.dataset.mv || b.dataset.sc) {
+    const id = $<HTMLSelectElement>('hudTarget').value;
+    const cur = hudAdj[id] ?? { x: 0, y: 0, s: 1 };
+    if (b.dataset.mv) {
+      const [dx, dy] = b.dataset.mv.split(',').map(Number) as [number, number];
+      cur.x += dx;
+      cur.y += dy;
+    } else cur.s = clamp(+(cur.s + Number(b.dataset.sc)).toFixed(2), 0.6, 1.6);
+    hudAdj[id] = cur;
+    localStorage.setItem(HUD_KEY, JSON.stringify(hudAdj));
+    applyHud();
+  } else if (b.id === 'hudReset') {
+    for (const k of Object.keys(hudAdj)) delete hudAdj[k];
+    localStorage.removeItem(HUD_KEY);
+    applyHud();
+  } else if (b.id === 'admLogin') {
+    const inp = $<HTMLInputElement>('admKey');
+    toast(runCommand(`/admin ${inp.value.trim()}`));
+    inp.value = '';
+    if (!player.isAdmin) return;
+    $('admAuth').style.display = 'none';
+    $('admBody').style.display = 'block';
+  } else if (b.id === 'admFly') toast(runCommand('/fly'));
+  else if (b.dataset.gv) toast(runCommand(`/give ${admItem.value} ${b.dataset.gv}`));
+  else if (b.id === 'admTp') toast(runCommand(`/tp ${$<HTMLInputElement>('admX').value} ${$<HTMLInputElement>('admZ').value}`));
+  else if (b.id === 'admToBot') toast(runCommand(`/tp ${$<HTMLSelectElement>('admBot').value}`));
+  else if (b.id === 'admBotHere') toast(runCommand(`/tphere ${$<HTMLSelectElement>('admBot').value}`));
+});
