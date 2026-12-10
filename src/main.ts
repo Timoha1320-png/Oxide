@@ -1,25 +1,80 @@
-// src/main.ts — сцена, террейн, сутки, меши, ввод, UI, движение, бой, стройка, чат, игровой цикл
-
+// src/main.ts — клиент: рендер, управление (iPhone Safari + клавиатура), UI, игровой цикл
 import * as THREE from 'three';
 import {
+  ADMIN_KEYS,
+  ARROW_GRAVITY,
   BOW_DAMAGE,
   BUILD,
+  COLORS,
+  CRAFT_RECIPES,
+  DAY_CYCLE,
+  DOOR_HP,
+  FURNACE,
   GATHER_COOLDOWN,
   GRADE_ORDER,
   GUN_DAMAGE,
+  ITEM_NAME_RU,
+  LAUNCHER,
+  LEARN_RECIPES,
+  NODE_HP,
+  NODE_SIZE_SCALE,
   PLAYER,
   REVOLVER_DAMAGE,
+  SPLINT_COOLDOWN,
+  STACK_SIZE,
   WORLD,
   armorTierForZone,
+  canMerge,
+  dayPhaseAt,
+  isCommandLine,
+  type Barrel,
+  type BoarEntity,
+  type BotEntity,
+  type BuildGrade,
   type BuildKind,
+  type Carcass,
+  type ChatMessage,
+  type Cost,
+  type Crate,
+  type DoorGrade,
+  type GatherToolId,
   type ItemId,
   type ItemStack,
+  type PlayerState,
+  type Poi,
+  type Projectile,
+  type ResourceNode,
+  type SlotRef,
+  type Vec3,
+  type WeaponId,
+  type WorldState,
 } from './types';
-import { getHeight, getTerrainColor, harvestNode } from './world';
-import * as WorldMod from './world';
-import { addItemOrDrop, dropStacks, makeStack } from './inventory';
+import { generateWorld, getHeight, getTerrainColor, harvestNode } from './world';
+import {
+  addItemOrDrop,
+  containerContents,
+  countItem,
+  craftItem,
+  createFurnace,
+  createInventory,
+  createStorageBox,
+  createTc,
+  dropFromSlot,
+  dropInventoryOnDeath,
+  getSelectedStack,
+  giveItem,
+  hasCost,
+  learnItem,
+  moveItem,
+  pickupBag,
+  removeItem,
+  respawnInventory,
+  selectSlot,
+  tickBags,
+  tickFurnaces,
+  canAccessTc,
+} from './inventory';
 import { explode, inSafeZone, placePiece, upgradePiece } from './build';
-import * as BuildMod from './build';
 import {
   applyExplosionEvents,
   damageEntity,
@@ -27,611 +82,766 @@ import {
   initBotsAndWildlife,
   resetBotBrains,
   tickBotsAndWildlife,
-  type BotEnv,
-  type BotsWorld,
 } from './bots';
 
-// ───────────── Константы ─────────────
-const WM = WorldMod as any;
-const BM = BuildMod as any;
-const G: number = BUILD.GRID;
-const WL = 0;
-const MAP_HALF: number = WORLD.SIZE / 2;
-const PH: number = PLAYER.HEIGHT;
-const EYE = PH * 0.92;
-const PR = 0.35;
-const WALK = 5.4;
-const SPRINT = 10.8;
+// ───────────── Константы клиента ─────────────
+const MAP_HALF = WORLD.SIZE / 2;
+const G = BUILD.GRID;
+const H = BUILD.HEIGHT;
+const EYE = PLAYER.HEIGHT * 0.9;
+const STEP_UP = 0.6;
 const MAX_SUBSTEP = 0.2;
-const MAX_DT = 0.05;
-const DAY_S = 600;
-const NIGHT_S = 240;
-const CYCLE = DAY_S + NIGHT_S;
-const FADE = 40;
-const clamp = (v: number, a: number, b: number): number => Math.min(b, Math.max(a, v));
-const smooth = (a: number, b: number, x: number): number => {
-  const t = clamp((x - a) / (b - a), 0, 1);
-  return t * t * (3 - 2 * t);
-};
-const GCD: number = (() => {
-  const g = GATHER_COOLDOWN as unknown;
-  if (typeof g === 'number') return g;
-  if (g && typeof g === 'object') {
-    const v = Object.values(g as Record<string, unknown>).filter((x): x is number => typeof x === 'number');
-    if (v.length) return Math.min(...v);
-  }
-  return 0.8;
-})();
+const WATER_LEVEL = 0;
+const BEACH_MAX = 1.4;
+const EDGE: [number, number][] = [
+  [0, -1],
+  [1, 0],
+  [0, 1],
+  [-1, 0],
+];
+
+const clamp = (v: number, a: number, b: number): number => Math.max(a, Math.min(b, v));
+function hash01(n: number): number {
+  const s = Math.sin(n * 12.9898 + 78.233) * 43758.5453;
+  return s - Math.floor(s);
+}
+const cellKey = (cx: number, cz: number): number => (cx + 4096) * 8192 + (cz + 4096);
+const nameRu = (id: ItemId): string => ITEM_NAME_RU[id] ?? id;
 
 // ───────────── Мир ─────────────
-const isLand = (x: number, z: number): boolean => getHeight(x, z) > WL + 0.05;
-const isBeach = (x: number, z: number): boolean => {
-  const h = getHeight(x, z);
-  return h > WL + 0.05 && h < WL + 1.2;
-};
-const isBuildable = (x: number, z: number): boolean =>
-  WM.isBuildable ? WM.isBuildable(x, z) : getHeight(x, z) > WL + 0.5;
-
-const world: any = WM.generateWorld(); // pois, roads, barrels, crates, nodes, nextId
-world.players ??= [];
-world.bots ??= [];
-world.boars ??= [];
-world.carcasses ??= [];
-world.nodes ??= [];
-world.pois ??= [];
-world.pieces ??= [];
-world.doors ??= [];
-world.bags ??= [];
-world.nextId ??= 1;
-const W = world as BotsWorld;
-
-const env = {
-  mapHalf: MAP_HALF,
-  groundY: (x: number, z: number): number => getHeight(x, z),
-  isLand,
-  isBeach,
-  isBuildable,
-  requireTools: false,
-} as unknown as BotEnv;
-
-const player: any = {
-  id: world.nextId++,
+const gen = generateWorld();
+const startInv = createInventory();
+const player: PlayerState = {
+  id: gen.nextId,
   name: 'Игрок',
   pos: { x: 0, y: 0, z: 0 },
   yaw: 0,
   pitch: 0,
-  hp: 100,
+  hp: PLAYER.MAX_HP,
   alive: true,
-  inventory: {
-    hotbar: Array(6).fill(null) as (ItemStack | null)[],
-    backpack: Array(10).fill(null) as (ItemStack | null)[],
-    selected: 0,
-  },
-  armor: { helmet: null, chest: null },
+  inventory: startInv,
+  armor: startInv.armor,
+  learned: [],
+  isAdmin: false,
 };
-world.players.push(player);
 
-// ───────────── Рендерер / сцена ─────────────
-if (!document.querySelector('meta[name=viewport]')) {
-  const m = document.createElement('meta');
-  m.name = 'viewport';
-  m.content = 'width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover';
-  document.head.appendChild(m);
-}
-const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.shadowMap.enabled = false;
-document.body.appendChild(renderer.domElement);
+const world: WorldState = {
+  time: 0,
+  players: [player],
+  bots: [],
+  boars: [],
+  carcasses: [],
+  nodes: gen.nodes,
+  pieces: [],
+  doors: [],
+  tcs: [],
+  furnaces: [],
+  storages: [],
+  bags: [],
+  barrels: gen.barrels,
+  crates: gen.crates,
+  pois: gen.pois,
+  roads: gen.roads,
+  projectiles: [],
+  nextId: gen.nextId + 1,
+};
 
-const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.1, 500);
-camera.rotation.order = 'YXZ';
-scene.add(camera);
-const hemi = new THREE.HemisphereLight(0xffffff, 0x5a6650, 1);
-const sun = new THREE.DirectionalLight(0xfff2d6, 1.1);
-scene.add(hemi, sun, sun.target);
-scene.fog = new THREE.Fog(0x87ceeb, 90, 320);
-
-// ───────────── Сутки ─────────────
-let clock = 100;
-const DAY_SKY = new THREE.Color(0x87ceeb);
-const NIGHT_SKY = new THREE.Color(0x2a3b66);
-const skyC = new THREE.Color();
-
-function dayFactor(t: number): number {
-  const u = t % CYCLE;
-  if (u >= DAY_S) return 0;
-  return smooth(0, FADE, u) * (1 - smooth(DAY_S - FADE, DAY_S, u));
-}
-
-function applyDayNight(): void {
-  const f = dayFactor(clock);
-  const L = 0.5 + 0.5 * f; // ночью ровно 0.5 света
-  hemi.intensity = 1.0 * L;
-  sun.intensity = 1.1 * L;
-  skyC.copy(NIGHT_SKY).lerp(DAY_SKY, f);
-  scene.background = skyC;
-  (scene.fog as THREE.Fog).color.copy(skyC);
-  const u = clock % CYCLE;
-  const a = (u < DAY_S ? u / DAY_S : 0.5) * Math.PI;
-  sun.position.set(
-    player.pos.x + Math.cos(a) * 80,
-    player.pos.y + (0.35 + 0.65 * Math.sin(a)) * 100,
-    player.pos.z + 40,
-  );
-  sun.target.position.set(player.pos.x, player.pos.y, player.pos.z);
-}
-
-// ───────────── Террейн ─────────────
-function toColor(v: any, c: THREE.Color): void {
-  if (typeof v === 'number') c.setHex(v);
-  else if (typeof v === 'string') c.set(v);
-  else if (Array.isArray(v)) {
-    const k = v[0] > 1 || v[1] > 1 || v[2] > 1 ? 1 / 255 : 1;
-    c.setRGB(v[0] * k, v[1] * k, v[2] * k);
-  } else if (v && typeof v === 'object' && 'r' in v) {
-    const k = v.r > 1 || v.g > 1 || v.b > 1 ? 1 / 255 : 1;
-    c.setRGB(v.r * k, v.g * k, v.b * k);
-  } else c.setHex(0x7a9a4a);
-}
-
-// дороги: [x0, z0, x1, z1, полуширина]
-const roadSegs: [number, number, number, number, number][] = [];
-function collectRoads(): void {
-  for (const r of (world.roads ?? []) as any[]) {
-    const pts: any[] | null =
-      r.points ?? r.pts ?? r.path ?? r.nodes ?? (r.a && r.b ? [r.a, r.b] : r.from && r.to ? [r.from, r.to] : null);
-    const hw = Math.max(Number(r.width ?? r.w ?? 6) / 2, 5);
-    if (!pts) continue;
-    for (let i = 0; i + 1 < pts.length; i++) {
-      const a = pts[i];
-      const b = pts[i + 1];
-      roadSegs.push([a.x, a.z ?? a.y, b.x, b.z ?? b.y, hw]);
-    }
-  }
-}
-function onRoad(x: number, z: number): boolean {
-  for (const s of roadSegs) {
-    const vx = s[2] - s[0];
-    const vz = s[3] - s[1];
-    const l2 = vx * vx + vz * vz || 1;
-    const t = clamp(((x - s[0]) * vx + (z - s[1]) * vz) / l2, 0, 1);
-    const dx = x - (s[0] + vx * t);
-    const dz = z - (s[1] + vz * t);
-    if (dx * dx + dz * dz < s[4] * s[4]) return true;
-  }
-  return false;
-}
-
-const BEACH_COL = new THREE.Color(0xeee2a0); // светло-жёлтый пляж
-const ROAD_COL = new THREE.Color(0xb08a24); // тёмно-жёлтая дорога
-
-function terrainColor(x: number, z: number, h: number, c: THREE.Color): void {
-  toColor((getTerrainColor as any)(x, z, h), c);
-  if (h > WL + 0.05 && h < WL + 1.2) c.copy(BEACH_COL);
-  else if (h >= WL + 1.2 && onRoad(x, z)) c.copy(ROAD_COL);
-}
-
-function buildTerrain(): void {
-  collectRoads();
-  const size = MAP_HALF * 2;
-  const seg = Math.max(64, Math.min(256, Math.round(size / 4)));
-  const geo = new THREE.PlaneGeometry(size, size, seg, seg);
-  geo.rotateX(-Math.PI / 2);
-  const pos = geo.attributes.position as THREE.BufferAttribute;
-  const col = new Float32Array(pos.count * 3);
-  const c = new THREE.Color();
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const z = pos.getZ(i);
+function findSpawn(): Vec3 {
+  for (let i = 0; i < 4000; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const r = MAP_HALF * (0.5 + Math.random() * 0.5);
+    const x = Math.cos(a) * r;
+    const z = Math.sin(a) * r;
     const h = getHeight(x, z);
-    pos.setY(i, h);
-    terrainColor(x, z, h, c);
-    col[i * 3] = c.r;
-    col[i * 3 + 1] = c.g;
-    col[i * 3 + 2] = c.b;
+    if (h > 0.8 && h < BEACH_MAX) return { x, y: h, z };
   }
-  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-  geo.computeVertexNormals();
-  scene.add(new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true })));
-
-  const water = new THREE.Mesh(
-    new THREE.PlaneGeometry(size * 1.3, size * 1.3).rotateX(-Math.PI / 2),
-    new THREE.MeshLambertMaterial({ color: 0x2a6fb0, transparent: true, opacity: 0.55 }),
-  );
-  water.position.y = WL;
-  scene.add(water);
-
-  for (const poi of world.pois as any[]) {
-    if (!poi.safeZone) continue;
-    const ring = new THREE.Mesh(
-      new THREE.CylinderGeometry(poi.flatRadius, poi.flatRadius, 30, 40, 1, true),
-      new THREE.MeshBasicMaterial({
-        color: 0x44ff88,
-        transparent: true,
-        opacity: 0.12,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      }),
-    );
-    ring.position.set(poi.pos.x, getHeight(poi.pos.x, poi.pos.z) + 15, poi.pos.z);
-    scene.add(ring);
-  }
+  const t = world.pois[0];
+  if (t) return { x: t.pos.x, y: getHeight(t.pos.x, t.pos.z), z: t.pos.z };
+  return { x: 0, y: getHeight(0, 0), z: 0 };
 }
 
-// ───────────── Материалы и геометрии ─────────────
-const lam = (color: number, flat = false): THREE.MeshLambertMaterial =>
-  new THREE.MeshLambertMaterial({ color, flatShading: flat });
-const M = {
-  trunk: lam(0x6b4a2b),
-  leafA: lam(0x2f7a3a, true),
-  leafB: lam(0x3d9148, true),
-  leafC: lam(0x276a33, true),
-  bushT: lam(0x8a7a5a),
-  bushA: lam(0xe8e2c8, true),
-  bushB: lam(0xd8d0b0, true),
-  bushC: lam(0xf2eed8, true),
-  stone: lam(0x8d9096, true),
-  stone2: lam(0x7a7d83, true),
-  iron: lam(0xa0705a, true),
-  mvk: lam(0x5a78d8, true),
-  skin: lam(0xe0b890),
-  pants: lam(0x34383f),
-  boar: lam(0x6b4a32),
-  boarDark: lam(0x4a3322),
-  tusk: lam(0xf0ead8),
-  carcass: lam(0x6a3030),
-  drop: lam(0xd9b23a),
-};
-const gTrunk = new THREE.CylinderGeometry(0.22, 0.32, 3.2, 6);
-const gIco = new THREE.IcosahedronGeometry(1, 0);
-const gDode = new THREE.DodecahedronGeometry(1, 0);
-const gOct = new THREE.OctahedronGeometry(1, 0);
-const gCone = new THREE.ConeGeometry(0.06, 0.28, 5);
+player.pos = findSpawn();
+initBotsAndWildlife(world);
 
-function mesh(
-  g: THREE.BufferGeometry,
-  m: THREE.Material,
-  x = 0,
-  y = 0,
-  z = 0,
-  parent?: THREE.Object3D,
-): THREE.Mesh {
-  const o = new THREE.Mesh(g, m);
-  o.position.set(x, y, z);
-  if (parent) parent.add(o);
-  return o;
+// Сетка ресурсных узлов (статичные позиции)
+const NODE_CELL = 24;
+const nodeGrid = new Map<number, ResourceNode[]>();
+for (const n of world.nodes) {
+  const k = cellKey(Math.floor(n.pos.x / NODE_CELL), Math.floor(n.pos.z / NODE_CELL));
+  const arr = nodeGrid.get(k);
+  if (arr) arr.push(n);
+  else nodeGrid.set(k, [n]);
 }
-
-// ───────────── Ресурсы (instanced) ─────────────
-type Part = { g: THREE.BufferGeometry; m: THREE.Material; p: [number, number, number]; s: [number, number, number] };
-const P = (
-  g: THREE.BufferGeometry,
-  m: THREE.Material,
-  x: number,
-  y: number,
-  z: number,
-  sx = 1,
-  sy = 1,
-  sz = 1,
-): Part => ({ g, m, p: [x, y, z], s: [sx, sy, sz] });
-const treeParts = (t: THREE.Material, a: THREE.Material, b: THREE.Material, c: THREE.Material): Part[] => [
-  P(gTrunk, t, 0, 1.6, 0),
-  P(gIco, a, 0, 4.0, 0, 1.7, 1.5, 1.7),
-  P(gDode, b, 0.6, 5.1, 0.2, 1.2, 1.1, 1.2),
-  P(gIco, c, -0.7, 3.3, 0.3, 1.1, 1.0, 1.1),
-];
-const NODE_PARTS: Record<string, { parts: Part[]; scale: number }> = {
-  tree: { parts: treeParts(M.trunk, M.leafA, M.leafB, M.leafC), scale: 1 },
-  bush: { parts: treeParts(M.bushT, M.bushA, M.bushB, M.bushC), scale: 1 / 3 },
-  stone: {
-    parts: [P(gDode, M.stone, 0, 0.55, 0, 1.1, 0.75, 0.95), P(gDode, M.stone2, 0.9, 0.3, 0.4, 0.5, 0.4, 0.5)],
-    scale: 1,
-  },
-  iron: {
-    parts: [P(gIco, M.iron, 0, 0.6, 0, 0.9, 0.7, 0.9), P(gIco, M.iron, 0.7, 0.25, 0.3, 0.4, 0.3, 0.4)],
-    scale: 1,
-  },
-  mvk: {
-    parts: [P(gOct, M.mvk, 0, 0.7, 0, 0.7, 1.0, 0.7), P(gOct, M.mvk, 0.6, 0.3, 0.2, 0.35, 0.5, 0.35)],
-    scale: 1,
-  },
-};
-
-function nodeKind(n: any): string {
-  const k = String(n.kind ?? n.type ?? n.resource ?? '').toLowerCase();
-  if (k.includes('tree') || k.includes('wood')) return 'tree';
-  if (k.includes('cloth') || k.includes('bush') || k.includes('plant')) return 'bush';
-  if (k.includes('mvk')) return 'mvk';
-  if (k.includes('iron')) return 'iron';
-  return 'stone';
-}
-
-const nodeSlots = new Map<number, { type: string; idx: number }>();
-const nodeInst: Record<string, THREE.InstancedMesh[]> = {};
-const nodeAlive = new Map<number, boolean>();
-const _base = new THREE.Matrix4();
-const _loc = new THREE.Matrix4();
-const _m = new THREE.Matrix4();
-const _q = new THREE.Quaternion();
-const _qI = new THREE.Quaternion();
-const _Y = new THREE.Vector3(0, 1, 0);
-const _p = new THREE.Vector3();
-const _s = new THREE.Vector3();
-const _p2 = new THREE.Vector3();
-const _s2 = new THREE.Vector3();
-
-function writeNode(n: any, type: string, idx: number, alive: boolean): void {
-  const def = NODE_PARTS[type]!;
-  const yaw = (n.id * 2.399) % (Math.PI * 2);
-  const k = alive ? def.scale : 0;
-  _base.compose(_p.set(n.pos.x, getHeight(n.pos.x, n.pos.z), n.pos.z), _q.setFromAxisAngle(_Y, yaw), _s.set(k, k, k));
-  def.parts.forEach((pt, i) => {
-    _loc.compose(_p2.set(pt.p[0], pt.p[1], pt.p[2]), _qI, _s2.set(pt.s[0], pt.s[1], pt.s[2]));
-    _m.multiplyMatrices(_base, _loc);
-    nodeInst[type]![i]!.setMatrixAt(idx, _m);
-  });
-}
-
-function buildNodes(): void {
-  const groups: Record<string, any[]> = {};
-  for (const n of world.nodes as any[]) (groups[nodeKind(n)] ??= []).push(n);
-  for (const [type, list] of Object.entries(groups)) {
-    const def = NODE_PARTS[type]!;
-    nodeInst[type] = def.parts.map((pt) => {
-      const im = new THREE.InstancedMesh(pt.g, pt.m, list.length);
-      im.frustumCulled = false;
-      scene.add(im);
-      return im;
-    });
-    list.forEach((n, idx) => {
-      nodeSlots.set(n.id, { type, idx });
-      const alive = n.alive !== false;
-      nodeAlive.set(n.id, alive);
-      writeNode(n, type, idx, alive);
-    });
-    nodeInst[type]!.forEach((im) => (im.instanceMatrix.needsUpdate = true));
-  }
-}
-
-function updateNodes(): void {
-  const dirty = new Set<string>();
-  for (const n of world.nodes as any[]) {
-    const alive = n.alive !== false;
-    if (nodeAlive.get(n.id) === alive) continue;
-    const s = nodeSlots.get(n.id);
-    if (!s) continue;
-    nodeAlive.set(n.id, alive);
-    writeNode(n, s.type, s.idx, alive);
-    dirty.add(s.type);
-  }
-  for (const t of dirty) nodeInst[t]!.forEach((im) => (im.instanceMatrix.needsUpdate = true));
-}
-
-// ───────────── Стройка: геометрия и коллизии ─────────────
-type Box = [number, number, number, number, number, number]; // x0,x1,y0,y1,z0,z1
-const baseCache = new Map<string, number>();
-function baseY(gx: number, gz: number): number {
-  const k = gx + ',' + gz;
-  let v = baseCache.get(k);
-  if (v === undefined) {
-    v = Math.round(Math.max(getHeight((gx + 0.5) * G, (gz + 0.5) * G), WL + 0.1) * 10) / 10;
-    baseCache.set(k, v);
-  }
-  return v;
-}
-
-const doorOf = (pieceId: number): any => (world.doors as any[]).find((d) => d.pieceId === pieceId);
-const doorOpen = (d: any): boolean => !!(d && (d.open ?? d.isOpen));
-
-function pieceBoxes(p: any): Box[] {
-  const L = p.level | 0;
-  const b = baseY(p.gx, p.gz) + L * G;
-  const cx = (p.gx + 0.5) * G;
-  const cz = (p.gz + 0.5) * G;
-  const h = G / 2;
-  const t = 0.1;
-  if (p.kind === 'foundation') return [[cx - h, cx + h, b, b + 0.2, cz - h, cz + h]];
-  if (p.kind === 'roof') return [[cx - h, cx + h, b + G - 0.2, b + G, cz - h, cz + h]];
-  if (p.kind === 'wall' || p.kind === 'doorway') {
-    const alongX = (p.rot & 1) === 0;
-    const ex = p.gx * G;
-    const ez = p.gz * G;
-    const c = alongX ? cx : cz;
-    const mk = (a0: number, a1: number, y0: number, y1: number): Box =>
-      alongX ? [a0, a1, y0, y1, ez - t, ez + t] : [ex - t, ex + t, y0, y1, a0, a1];
-    if (p.kind === 'wall') return [mk(c - h, c + h, b, b + G)];
-    const d = doorOf(p.id);
-    if (d && !doorOpen(d)) return [mk(c - h, c + h, b, b + G)];
-    return [mk(c - h, c - 0.6, b, b + G), mk(c + 0.6, c + h, b, b + G), mk(c - 0.6, c + 0.6, b + 2.2, b + G)];
-  }
-  return [];
-}
-
-const cellIdx = new Map<string, any[]>();
-function rebuildIndex(): void {
-  cellIdx.clear();
-  for (const p of world.pieces as any[]) {
-    const k = p.gx + ',' + p.gz;
-    let a = cellIdx.get(k);
-    if (!a) {
-      a = [];
-      cellIdx.set(k, a);
-    }
-    a.push(p);
-  }
-}
-
-function nearPieces(x: number, z: number): any[] {
-  const cx = Math.floor(x / G);
-  const cz = Math.floor(z / G);
-  const out: any[] = [];
-  for (let i = -1; i <= 1; i++) {
-    for (let j = -1; j <= 1; j++) {
-      const a = cellIdx.get(cx + i + ',' + (cz + j));
-      if (a) for (const p of a) out.push(p);
+function nodesNear(x: number, z: number, r: number): ResourceNode[] {
+  const out: ResourceNode[] = [];
+  const x0 = Math.floor((x - r) / NODE_CELL);
+  const x1 = Math.floor((x + r) / NODE_CELL);
+  const z0 = Math.floor((z - r) / NODE_CELL);
+  const z1 = Math.floor((z + r) / NODE_CELL);
+  for (let cx = x0; cx <= x1; cx++) {
+    for (let cz = z0; cz <= z1; cz++) {
+      const arr = nodeGrid.get(cellKey(cx, cz));
+      if (arr) for (const n of arr) out.push(n);
     }
   }
   return out;
 }
 
-/** Бокс игрока (радиус PR, от y+0.35 до y+PH) пересекает постройку? */
-function collides(x: number, y: number, z: number): boolean {
-  const lo = y + 0.35;
-  const hi = y + PH;
-  for (const p of nearPieces(x, z)) {
-    for (const b of pieceBoxes(p)) {
-      if (x > b[0] - PR && x < b[1] + PR && z > b[4] - PR && z < b[5] + PR && lo < b[3] && hi > b[2]) return true;
-    }
-  }
-  return false;
+// ───────────── Коллайдеры построек ─────────────
+interface Box {
+  x0: number;
+  x1: number;
+  y0: number;
+  y1: number;
+  z0: number;
+  z1: number;
+  door?: number;
+}
+interface Surf {
+  x0: number;
+  x1: number;
+  z0: number;
+  z1: number;
+  y0: number;
+  y1: number;
+  cx: number;
+  cz: number;
+  fx: number;
+  fz: number;
+  ramp: boolean;
+}
+const solidGrid = new Map<number, Box[]>();
+const surfGrid = new Map<number, Surf[]>();
+let colliderSig = '';
+
+function pieceBase(gx: number, gz: number, level: number): number {
+  return getHeight(gx * G + G / 2, gz * G + G / 2) + level * H;
 }
 
-function solidAt(x: number, y: number, z: number): boolean {
-  for (const p of nearPieces(x, z)) {
-    for (const b of pieceBoxes(p)) {
-      if (x >= b[0] && x <= b[1] && y >= b[2] && y <= b[3] && z >= b[4] && z <= b[5]) return true;
+function addSolid(b: Box): void {
+  const cx0 = Math.floor(b.x0 / G);
+  const cx1 = Math.floor((b.x1 - 1e-6) / G);
+  const cz0 = Math.floor(b.z0 / G);
+  const cz1 = Math.floor((b.z1 - 1e-6) / G);
+  for (let cx = cx0; cx <= cx1; cx++) {
+    for (let cz = cz0; cz <= cz1; cz++) {
+      const k = cellKey(cx, cz);
+      const arr = solidGrid.get(k);
+      if (arr) arr.push(b);
+      else solidGrid.set(k, [b]);
     }
   }
-  return false;
+}
+function boxAt(cx: number, cy: number, cz: number, sx: number, sy: number, sz: number, door?: number): Box {
+  return {
+    x0: cx - sx / 2,
+    x1: cx + sx / 2,
+    y0: cy - sy / 2,
+    y1: cy + sy / 2,
+    z0: cz - sz / 2,
+    z1: cz + sz / 2,
+    door,
+  };
 }
 
-/** Высота опоры под (x,z): террейн, плиты фундамента/крыши и ступени, достижимые с высоты py. */
-function groundAt(x: number, z: number, py: number): number {
+function rebuildColliders(): void {
+  const last = world.pieces[world.pieces.length - 1];
+  const sig = `${world.pieces.length}:${last ? last.id : 0}:${world.doors.length}`;
+  if (sig === colliderSig) return;
+  colliderSig = sig;
+  solidGrid.clear();
+  surfGrid.clear();
+  for (const p of world.pieces) {
+    const cx = p.gx * G + G / 2;
+    const cz = p.gz * G + G / 2;
+    const base = pieceBase(p.gx, p.gz, p.level);
+    const f = EDGE[p.rot & 3] ?? EDGE[0]!;
+    const alongX = f[0] === 0;
+    const ex = cx + f[0] * (G / 2 - 0.15);
+    const ez = cz + f[1] * (G / 2 - 0.15);
+    const addSurf = (y0: number, y1: number, ramp: boolean): void => {
+      const s: Surf = { x0: cx - G / 2, x1: cx + G / 2, z0: cz - G / 2, z1: cz + G / 2, y0, y1, cx, cz, fx: f[0], fz: f[1], ramp };
+      const k = cellKey(p.gx, p.gz);
+      const arr = surfGrid.get(k);
+      if (arr) arr.push(s);
+      else surfGrid.set(k, [s]);
+    };
+    switch (p.kind) {
+      case 'foundation':
+        addSolid(boxAt(cx, base - 0.75, cz, G, 1.5, G));
+        addSurf(base, base, false);
+        break;
+      case 'roof':
+        addSolid(boxAt(cx, base + H - 0.15, cz, G, 0.3, G));
+        addSurf(base + H, base + H, false);
+        break;
+      case 'wall':
+        addSolid(boxAt(ex, base + H / 2, ez, alongX ? G : 0.3, H, alongX ? 0.3 : G));
+        break;
+      case 'doorway': {
+        const off = G / 2 - 0.45;
+        if (alongX) {
+          addSolid(boxAt(cx - off, base + H / 2, ez, 0.9, H, 0.3));
+          addSolid(boxAt(cx + off, base + H / 2, ez, 0.9, H, 0.3));
+          addSolid(boxAt(cx, base + H - 0.4, ez, 1.2, 0.8, 0.3));
+        } else {
+          addSolid(boxAt(ex, base + H / 2, cz - off, 0.3, H, 0.9));
+          addSolid(boxAt(ex, base + H / 2, cz + off, 0.3, H, 0.9));
+          addSolid(boxAt(ex, base + H - 0.4, cz, 0.3, 0.8, 1.2));
+        }
+        if (world.doors.some((d) => d.pieceId === p.id)) {
+          addSolid(boxAt(ex, base + 1.1, ez, alongX ? 1.2 : 0.2, 2.2, alongX ? 0.2 : 1.2, p.id));
+        }
+        break;
+      }
+      case 'stairs':
+        addSurf(base, base + H, true);
+        break;
+    }
+  }
+}
+
+function groundAt(x: number, z: number, feet: number): number {
   let best = getHeight(x, z);
-  const cx = Math.floor(x / G);
-  const cz = Math.floor(z / G);
-  const list = cellIdx.get(cx + ',' + cz);
-  if (!list) return best;
-  for (const p of list) {
-    const b = baseY(p.gx, p.gz) + (p.level | 0) * G;
-    let top = -Infinity;
-    if (p.kind === 'foundation') top = b + 0.2;
-    else if (p.kind === 'roof') top = b + G;
-    else if (p.kind === 'stairs') {
-      const lx = (x - p.gx * G) / G;
-      const lz = (z - p.gz * G) / G;
-      const r = p.rot & 3;
-      const u = r === 0 ? lz : r === 1 ? lx : r === 2 ? 1 - lz : 1 - lx;
-      top = b + 0.2 + clamp(u, 0, 1) * (G - 0.2);
+  const arr = surfGrid.get(cellKey(Math.floor(x / G), Math.floor(z / G)));
+  if (arr) {
+    for (const s of arr) {
+      if (x < s.x0 || x > s.x1 || z < s.z0 || z > s.z1) continue;
+      const y = s.ramp
+        ? s.y0 + clamp(((x - s.cx) * s.fx + (z - s.cz) * s.fz) / G + 0.5, 0, 1) * (s.y1 - s.y0)
+        : s.y0;
+      if (y <= feet + STEP_UP && y > best) best = y;
     }
-    if (top <= py + 0.6 && top > best) best = top;
   }
   return best;
 }
 
-// ───────────── Меши сущностей ─────────────
-function makeBot(id: number): THREE.Group {
+function doorOpen(pieceId: number): boolean {
+  const d = world.doors.find((x) => x.pieceId === pieceId);
+  return !!d && d.open;
+}
+
+function blocked(x: number, z: number, feet: number, step: number, fly: boolean): boolean {
+  if (Math.abs(x) > MAP_HALF - 1 || Math.abs(z) > MAP_HALF - 1) return true;
+  const r = PLAYER.RADIUS;
+  const top = feet + PLAYER.HEIGHT;
+  for (let cx = Math.floor((x - r) / G); cx <= Math.floor((x + r) / G); cx++) {
+    for (let cz = Math.floor((z - r) / G); cz <= Math.floor((z + r) / G); cz++) {
+      const arr = solidGrid.get(cellKey(cx, cz));
+      if (!arr) continue;
+      for (const b of arr) {
+        if (x + r > b.x0 && x - r < b.x1 && z + r > b.z0 && z - r < b.z1 && b.y1 > feet + step && b.y0 < top) {
+          if (b.door !== undefined && doorOpen(b.door)) continue;
+          return true;
+        }
+      }
+    }
+  }
+  const px = player.pos.x;
+  const pz = player.pos.z;
+  for (const n of nodesNear(x, z, 2)) {
+    if (!n.alive || n.kind === 'cloth') continue;
+    const rad = (n.kind === 'tree' ? 0.5 : 1.0) + r;
+    const dNew = Math.hypot(n.pos.x - x, n.pos.z - z);
+    if (dNew < rad && dNew < Math.hypot(n.pos.x - px, n.pos.z - pz)) return true;
+  }
+  if (!fly && getHeight(x, z) < -1.2) return true;
+  return false;
+}
+
+function pointInSolid(x: number, y: number, z: number): boolean {
+  const arr = solidGrid.get(cellKey(Math.floor(x / G), Math.floor(z / G)));
+  if (!arr) return false;
+  for (const b of arr) {
+    if (x > b.x0 && x < b.x1 && y > b.y0 && y < b.y1 && z > b.z0 && z < b.z1) {
+      if (b.door !== undefined && doorOpen(b.door)) continue;
+      return true;
+    }
+  }
+  return false;
+}
+
+function raycastSolid(o: THREE.Vector3, d: THREE.Vector3, max: number): number | null {
+  for (let t = 0.4; t <= max; t += 0.4) {
+    const x = o.x + d.x * t;
+    const y = o.y + d.y * t;
+    const z = o.z + d.z * t;
+    if (y < getHeight(x, z) || pointInSolid(x, y, z)) return t;
+  }
+  return null;
+}
+
+// ───────────── Рендер ─────────────
+const renderer = new THREE.WebGLRenderer({ antialias: (window.devicePixelRatio || 1) < 2, powerPreference: 'high-performance' });
+renderer.shadowMap.enabled = false;
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.domElement.id = 'game';
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.1, 600);
+camera.rotation.order = 'YXZ';
+scene.add(camera);
+const SKY_DAY = new THREE.Color(0x8ec9ff);
+const SKY_NIGHT = new THREE.Color(0x0e1633);
+scene.background = SKY_DAY.clone();
+scene.fog = new THREE.Fog(0x8ec9ff, 140, 400);
+const hemi = new THREE.HemisphereLight(0xdfeaff, 0x5a5a44, 1);
+scene.add(hemi);
+const sun = new THREE.DirectionalLight(0xfff2d6, 1);
+sun.position.set(80, 150, 40);
+scene.add(sun);
+
+window.addEventListener('resize', () => {
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+});
+
+function applyDayNight(): { phase: string; remaining: number } {
+  const d = dayPhaseAt(world.time);
+  const nf = DAY_CYCLE.NIGHT_LIGHT_FACTOR;
+  const k = clamp((d.light - nf) / (1 - nf), 0, 1);
+  hemi.intensity = 1.0 * d.light;
+  sun.intensity = 0.9 * d.light;
+  const sky = scene.background as THREE.Color;
+  sky.copy(SKY_NIGHT).lerp(SKY_DAY, k);
+  (scene.fog as THREE.Fog).color.copy(sky);
+  return { phase: d.phase, remaining: d.remaining };
+}
+
+// ───────────── Материалы и геометрия ─────────────
+const matCache = new Map<number, THREE.MeshLambertMaterial>();
+function mat(color: number): THREE.MeshLambertMaterial {
+  let m = matCache.get(color);
+  if (!m) {
+    m = new THREE.MeshLambertMaterial({ color, flatShading: true });
+    matCache.set(color, m);
+  }
+  return m;
+}
+const boxGeoCache = new Map<string, THREE.BoxGeometry>();
+function boxGeo(x: number, y: number, z: number): THREE.BoxGeometry {
+  const k = `${x}|${y}|${z}`;
+  let g = boxGeoCache.get(k);
+  if (!g) {
+    g = new THREE.BoxGeometry(x, y, z);
+    boxGeoCache.set(k, g);
+  }
+  return g;
+}
+function mk(geo: THREE.BufferGeometry, color: number, x = 0, y = 0, z = 0): THREE.Mesh {
+  const m = new THREE.Mesh(geo, mat(color));
+  m.position.set(x, y, z);
+  return m;
+}
+
+const gTrunk = new THREE.CylinderGeometry(0.22, 0.34, 3, 7);
+const gCone1 = new THREE.ConeGeometry(1.7, 3.2, 8);
+const gCone2 = new THREE.ConeGeometry(1.3, 2.6, 8);
+const gBushBall = new THREE.IcosahedronGeometry(1, 1);
+const gTuft = new THREE.IcosahedronGeometry(0.3, 0);
+const gRock = new THREE.IcosahedronGeometry(1.2, 0);
+const gRockSm = new THREE.IcosahedronGeometry(0.7, 0);
+const gCrystal = new THREE.OctahedronGeometry(0.4, 0);
+const gBarrel = new THREE.CylinderGeometry(0.4, 0.4, 1, 12);
+const gBand = new THREE.CylinderGeometry(0.42, 0.42, 0.08, 12);
+const gSphere = new THREE.SphereGeometry(1, 12, 8);
+
+function makeNodeMesh(n: ResourceNode): THREE.Object3D {
   const g = new THREE.Group();
-  const shirt = lam(new THREE.Color().setHSL((id * 0.137) % 1, 0.55, 0.5).getHex());
-  mesh(new THREE.CapsuleGeometry(0.28, 0.55, 4, 8), shirt, 0, 0.9, 0, g);
-  mesh(new THREE.SphereGeometry(0.2, 10, 8), M.skin, 0, 1.6, 0, g);
-  const legGeo = new THREE.CylinderGeometry(0.1, 0.09, 0.4, 8);
-  const armGeo = new THREE.CylinderGeometry(0.08, 0.07, 0.55, 8);
-  const mkLimb = (geo: THREE.BufferGeometry, m: THREE.Material, x: number, y: number, off: number): THREE.Group => {
-    const pv = new THREE.Group();
-    pv.position.set(x, y, 0);
-    mesh(geo, m, 0, off, 0, pv);
-    g.add(pv);
-    return pv;
-  };
-  const legL = mkLimb(legGeo, M.pants, -0.14, 0.4, -0.2);
-  const legR = mkLimb(legGeo, M.pants, 0.14, 0.4, -0.2);
-  const armL = mkLimb(armGeo, shirt, -0.38, 1.4, -0.27);
-  const armR = mkLimb(armGeo, shirt, 0.38, 1.4, -0.27);
-  const helm = mesh(new THREE.SphereGeometry(0.235, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2), lam(0x8a5a2b), 0, 1.62, 0, g);
-  const chestMat = lam(0x8a5a2b);
-  const chest = mesh(new THREE.CapsuleGeometry(0.31, 0.3, 4, 8), chestMat, 0, 1.0, 0, g);
-  g.userData = { legL, legR, armL, armR, helm, chest, chestMat, ph: 0, lx: 0, lz: 0 };
+  const s = 0.85 + hash01(n.id) * 0.4;
+  switch (n.kind) {
+    case 'tree':
+      g.add(mk(gTrunk, 0x6b4423, 0, 1.5, 0));
+      g.add(mk(gCone1, 0x2f7d3a, 0, 4.0, 0));
+      g.add(mk(gCone2, 0x3a9448, 0, 5.9, 0));
+      break;
+    case 'cloth': {
+      g.add(mk(gBushBall, 0x6fa84a, 0, 1.0, 0));
+      const b2 = mk(gBushBall, 0x5f9a42, 0.9, 0.8, 0.3);
+      b2.scale.setScalar(0.75);
+      g.add(b2);
+      const b3 = mk(gBushBall, 0x7ab552, -0.7, 0.8, -0.5);
+      b3.scale.setScalar(0.7);
+      g.add(b3);
+      for (let i = 0; i < 6; i++) {
+        const a = i * 1.1 + n.id;
+        g.add(mk(gTuft, 0xf2efe6, Math.cos(a) * 1.0, 1.0 + (i % 3) * 0.3, Math.sin(a) * 1.0));
+      }
+      break;
+    }
+    case 'stone': {
+      const r = mk(gRock, 0x8d9096, 0, 0.7, 0);
+      r.scale.set(1.1, 0.8, 1.0);
+      g.add(r);
+      g.add(mk(gRockSm, 0x7b7e84, 1.2, 0.4, 0.5));
+      break;
+    }
+    case 'iron_ore': {
+      const r = mk(gRock, 0x6a6a70, 0, 0.7, 0);
+      r.scale.set(1.0, 0.8, 1.0);
+      g.add(r);
+      for (let i = 0; i < 5; i++) {
+        const a = i * 1.3 + n.id;
+        const c = mk(gCrystal, 0xb5651d, Math.cos(a) * 0.8, 0.9 + (i % 2) * 0.3, Math.sin(a) * 0.8);
+        c.rotation.set(0.4 * i, a, 0.3);
+        g.add(c);
+      }
+      break;
+    }
+    case 'mvk_ore': {
+      const r = mk(gRock, 0x3d3a52, 0, 0.7, 0);
+      r.scale.set(1.0, 0.85, 1.0);
+      g.add(r);
+      for (let i = 0; i < 5; i++) {
+        const a = i * 1.3 + n.id;
+        const c = mk(gCrystal, i % 2 ? 0x9b6bff : 0x4fe0d0, Math.cos(a) * 0.7, 1.0 + (i % 2) * 0.35, Math.sin(a) * 0.7);
+        c.scale.set(1, 2.0, 1);
+        c.rotation.set(0.3 * i, a, 0.25);
+        g.add(c);
+      }
+      break;
+    }
+  }
+  g.rotation.y = hash01(n.id + 7) * Math.PI * 2;
+  g.scale.setScalar(s * NODE_SIZE_SCALE[n.kind]);
+  g.position.set(n.pos.x, getHeight(n.pos.x, n.pos.z), n.pos.z);
   return g;
 }
 
+function makeBarrelMesh(b: Barrel): THREE.Object3D {
+  const g = new THREE.Group();
+  g.add(mk(gBarrel, 0xb8472a, 0, 0.5, 0));
+  g.add(mk(gBand, 0x55585c, 0, 0.2, 0));
+  g.add(mk(gBand, 0x55585c, 0, 0.8, 0));
+  g.position.set(b.pos.x, b.pos.y, b.pos.z);
+  return g;
+}
+
+function makeCrateMesh(c: Crate): THREE.Object3D {
+  const col = c.tier === 'normal' ? 0x9a6b3a : c.tier === 'red' ? 0xb02e2e : 0x4a5d3a;
+  const dark = c.tier === 'normal' ? 0x6e4b27 : c.tier === 'red' ? 0x7d1f1f : 0x2f3d25;
+  const g = new THREE.Group();
+  g.add(mk(boxGeo(1.1, 0.7, 0.75), col, 0, 0.35, 0));
+  g.add(mk(boxGeo(1.14, 0.1, 0.79), dark, 0, 0.72, 0));
+  g.add(mk(boxGeo(0.12, 0.72, 0.8), dark, -0.35, 0.36, 0));
+  g.add(mk(boxGeo(0.12, 0.72, 0.8), dark, 0.35, 0.36, 0));
+  g.position.set(c.pos.x, c.pos.y, c.pos.z);
+  g.rotation.y = hash01(c.id) * Math.PI;
+  return g;
+}
+
+function makePoiMesh(p: Poi): THREE.Object3D {
+  const g = new THREE.Group();
+  const y = getHeight(p.pos.x, p.pos.z);
+  const cone4 = (r: number, h: number): THREE.ConeGeometry => new THREE.ConeGeometry(r, h, 4);
+  const house = (x: number, z: number, rot: number, col: number): void => {
+    const h = new THREE.Group();
+    h.add(mk(boxGeo(6, 3, 5), col, 0, 1.5, 0));
+    const roof = mk(cone4(4.6, 2), 0x8a3b2a, 0, 4, 0);
+    roof.rotation.y = Math.PI / 4;
+    roof.scale.z = 0.85;
+    h.add(roof);
+    h.add(mk(boxGeo(1, 2, 0.2), 0x4b3320, 0, 1, 2.55));
+    h.position.set(x, 0, z);
+    h.rotation.y = rot;
+    g.add(h);
+  };
+  const rad = p.flatRadius * 0.55;
+  switch (p.kind) {
+    case 'town':
+      for (let i = 0; i < 7; i++) {
+        const a = (i / 7) * Math.PI * 2 + 0.3;
+        house(Math.cos(a) * rad, Math.sin(a) * rad, -a + Math.PI / 2, i % 2 ? 0xd9c9a3 : 0xc4b08a);
+      }
+      break;
+    case 'gas_station':
+      g.add(mk(boxGeo(12, 0.4, 8), 0xd8d8d8, 0, 4.5, 0));
+      for (const [x, z] of [[-5, -3], [5, -3], [-5, 3], [5, 3]] as const) {
+        g.add(mk(new THREE.CylinderGeometry(0.2, 0.2, 4.3, 8), 0x888888, x, 2.15, z));
+      }
+      g.add(mk(boxGeo(7, 3, 5), 0xe3e0d0, 0, 1.5, -9));
+      g.add(mk(boxGeo(1, 1.5, 0.8), 0xc0392b, -2, 0.75, 0));
+      g.add(mk(boxGeo(1, 1.5, 0.8), 0xc0392b, 2, 0.75, 0));
+      break;
+    case 'lumberjack':
+      g.add(mk(boxGeo(7, 3, 5), 0x7a5230, 0, 1.5, 0));
+      g.add(mk(cone4(5.4, 2.4), 0x4b3320, 0, 4.2, 0)).rotation.y = Math.PI / 4;
+      for (let i = 0; i < 5; i++) {
+        const log = mk(new THREE.CylinderGeometry(0.35, 0.35, 4, 8), 0x8b5a2b, 6, 0.4 + (i > 2 ? 0.6 : 0), -2 + (i % 3) * 0.75);
+        log.rotation.z = Math.PI / 2;
+        g.add(log);
+      }
+      break;
+    case 'military':
+      g.add(mk(boxGeo(14, 4, 10), 0x55603f, 0, 2, 0));
+      g.add(mk(boxGeo(14.4, 0.4, 10.4), 0x3d4630, 0, 4.2, 0));
+      for (const [x, z] of [[-10, -8], [10, -8], [-10, 8], [10, 8]] as const) {
+        g.add(mk(new THREE.CylinderGeometry(0.8, 1, 7, 8), 0x6a7254, x, 3.5, z));
+        g.add(mk(new THREE.CylinderGeometry(1.5, 1.5, 0.5, 8), 0x3d4630, x, 7.2, z));
+      }
+      break;
+    case 'camp':
+      for (let i = 0; i < 3; i++) {
+        const a = (i / 3) * Math.PI * 2;
+        const t = mk(cone4(2.2, 2.4), [0xb85c38, 0x4a7a5a, 0xc9b458][i % 3]!, Math.cos(a) * 4, 1.2, Math.sin(a) * 4);
+        t.rotation.y = a + Math.PI / 4;
+        g.add(t);
+      }
+      g.add(mk(new THREE.CylinderGeometry(0.5, 0.6, 0.3, 8), 0x444444, 0, 0.15, 0));
+      break;
+  }
+  g.position.set(p.pos.x, y, p.pos.z);
+  return g;
+}
+
+// ───────────── Существа ─────────────
+const gCap = (r: number, l: number): THREE.CapsuleGeometry => new THREE.CapsuleGeometry(r, l, 4, 8);
+const gTorso = gCap(0.27, 0.5);
+const gHead = new THREE.SphereGeometry(0.2, 12, 10);
+const gLeg = gCap(0.11, 0.55);
+const gArm = gCap(0.08, 0.5);
+const gHelm = new THREE.SphereGeometry(0.24, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2);
+const gChest = gCap(0.3, 0.46);
+
+interface HumanRig {
+  legL: THREE.Object3D;
+  legR: THREE.Object3D;
+  armL: THREE.Object3D;
+  armR: THREE.Object3D;
+  helm: THREE.Mesh;
+  chest: THREE.Mesh;
+  phase: number;
+  last: THREE.Vector3;
+}
+const SHIRTS = [0x3b6ea5, 0xa5483b, 0x4e8a4e, 0x8a6bb0, 0xc9a43a, 0x3b9a9a];
+
+function makeHuman(id: number): THREE.Group {
+  const g = new THREE.Group();
+  const shirt = SHIRTS[id % SHIRTS.length]!;
+  g.add(mk(gTorso, shirt, 0, 1.15, 0));
+  g.add(mk(gHead, 0xe0b48f, 0, 1.68, 0));
+  const pivot = (x: number, y: number, geo: THREE.BufferGeometry, col: number, dy: number): THREE.Group => {
+    const p = new THREE.Group();
+    p.position.set(x, y, 0);
+    p.add(mk(geo, col, 0, dy, 0));
+    g.add(p);
+    return p;
+  };
+  const legL = pivot(-0.13, 0.82, gLeg, 0x2f3b4d, -0.4);
+  const legR = pivot(0.13, 0.82, gLeg, 0x2f3b4d, -0.4);
+  const armL = pivot(-0.36, 1.45, gArm, shirt, -0.3);
+  const armR = pivot(0.36, 1.45, gArm, shirt, -0.3);
+  const helm = new THREE.Mesh(gHelm, mat(0x999999));
+  helm.position.set(0, 1.7, 0);
+  helm.visible = false;
+  g.add(helm);
+  const chest = new THREE.Mesh(gChest, mat(0x999999));
+  chest.position.set(0, 1.15, 0);
+  chest.scale.set(1.1, 1, 1.15);
+  chest.visible = false;
+  g.add(chest);
+  const rig: HumanRig = { legL, legR, armL, armR, helm, chest, phase: 0, last: new THREE.Vector3() };
+  g.userData.rig = rig;
+  return g;
+}
+
+interface BoarRig {
+  legs: THREE.Object3D[];
+  phase: number;
+  last: THREE.Vector3;
+}
 function makeBoar(): THREE.Group {
   const g = new THREE.Group();
-  mesh(new THREE.CapsuleGeometry(0.38, 0.8, 4, 8).rotateX(Math.PI / 2), M.boar, 0, 0.7, 0, g);
-  mesh(new THREE.SphereGeometry(0.3, 10, 8), M.boar, 0, 0.68, 0.85, g);
-  mesh(new THREE.CylinderGeometry(0.12, 0.14, 0.22, 8).rotateX(Math.PI / 2), M.boarDark, 0, 0.62, 1.12, g);
+  const body = mk(gCap(0.36, 0.7), 0x5b4033, 0, 0.7, 0);
+  body.rotation.x = Math.PI / 2;
+  g.add(body);
+  g.add(mk(new THREE.SphereGeometry(0.34, 10, 8), 0x4c3429, 0, 0.72, 0.75));
+  const snout = mk(new THREE.CylinderGeometry(0.12, 0.15, 0.25, 8), 0x8a6a5a, 0, 0.64, 1.05);
+  snout.rotation.x = Math.PI / 2;
+  g.add(snout);
   for (const sx of [-1, 1]) {
-    const tusk = mesh(gCone, M.tusk, sx * 0.14, 0.55, 1.08, g);
-    tusk.rotation.x = -0.6;
-    mesh(new THREE.ConeGeometry(0.09, 0.2, 5), M.boarDark, sx * 0.18, 0.95, 0.8, g);
+    g.add(mk(new THREE.ConeGeometry(0.08, 0.25, 6), 0xf0ead8, sx * 0.17, 0.6, 1.0)).rotation.z = -sx * 0.5;
+    g.add(mk(new THREE.ConeGeometry(0.09, 0.2, 5), 0x3b271d, sx * 0.2, 1.0, 0.68));
   }
-  const legGeo = new THREE.CylinderGeometry(0.07, 0.06, 0.4, 6);
-  const legs: THREE.Mesh[] = [];
-  for (const [lx, lz] of [[-0.22, 0.4], [0.22, 0.4], [-0.22, -0.4], [0.22, -0.4]] as [number, number][]) {
-    legs.push(mesh(legGeo, M.boarDark, lx, 0.2, lz, g));
+  const legs: THREE.Object3D[] = [];
+  for (const [x, z] of [[-0.2, 0.4], [0.2, 0.4], [-0.2, -0.4], [0.2, -0.4]] as const) {
+    const p = new THREE.Group();
+    p.position.set(x, 0.45, z);
+    p.add(mk(new THREE.CylinderGeometry(0.07, 0.06, 0.45, 6), 0x3b271d, 0, -0.22, 0));
+    g.add(p);
+    legs.push(p);
   }
-  g.userData = { legs, ph: 0, lx: 0, lz: 0 };
+  const rig: BoarRig = { legs, phase: 0, last: new THREE.Vector3() };
+  g.userData.rig = rig;
   return g;
 }
 
-function makeCarcass(): THREE.Group {
-  const g = new THREE.Group();
-  const b = mesh(new THREE.CapsuleGeometry(0.38, 0.8, 4, 8).rotateX(Math.PI / 2), M.carcass, 0, 0.35, 0, g);
-  b.scale.set(1.1, 0.7, 1);
-  b.rotation.z = 0.25;
-  mesh(new THREE.SphereGeometry(0.28, 8, 6), M.carcass, 0, 0.3, 0.85, g);
-  return g;
+function animWalk(o: THREE.Object3D, x: number, y: number, z: number, dt: number): number {
+  const rig = o.userData.rig as { phase: number; last: THREE.Vector3 };
+  const spd = dt > 0 ? Math.hypot(x - rig.last.x, z - rig.last.z) / dt : 0;
+  rig.last.set(x, y, z);
+  rig.phase += Math.min(spd, 8) * dt * 2.2;
+  return Math.sin(rig.phase) * Math.min(1, spd / 3) * 0.8;
 }
 
-const GRADE_COL = [0x9a6b3c, 0x8c8c8c, 0x6d7a88, 0x4a5560, 0x3a4048];
-function makePiece(p: any): THREE.Group {
+function armorColor(id: ItemId | null): number {
+  if (!id) return 0x999999;
+  return id.startsWith('iron') ? 0x9aa4ad : 0x7a4a24;
+}
+
+function updateBotMesh(o: THREE.Object3D, b: BotEntity, dt: number): void {
+  o.position.set(b.pos.x, b.pos.y, b.pos.z);
+  o.rotation.y = b.yaw;
+  const rig = o.userData.rig as HumanRig;
+  const s = animWalk(o, b.pos.x, b.pos.y, b.pos.z, dt);
+  rig.legL.rotation.x = s;
+  rig.legR.rotation.x = -s;
+  rig.armL.rotation.x = -s * 0.8;
+  rig.armR.rotation.x = s * 0.8;
+  const hd = b.armor.head;
+  const bd = b.armor.body;
+  rig.helm.visible = !!hd;
+  rig.chest.visible = !!bd;
+  if (hd) (rig.helm.material as THREE.MeshLambertMaterial) = mat(armorColor(hd));
+  if (bd) (rig.chest.material as THREE.MeshLambertMaterial) = mat(armorColor(bd));
+}
+function updateBoarMesh(o: THREE.Object3D, b: BoarEntity, dt: number): void {
+  o.position.set(b.pos.x, b.pos.y, b.pos.z);
+  o.rotation.y = b.yaw;
+  const rig = o.userData.rig as BoarRig;
+  const s = animWalk(o, b.pos.x, b.pos.y, b.pos.z, dt);
+  rig.legs.forEach((l, i) => {
+    l.rotation.x = i % 2 === 0 ? s : -s;
+  });
+}
+
+// ───────────── Постройки (визуал) ─────────────
+const GRADE_COLOR: Record<BuildGrade, number> = { wood: 0xb07840, stone: 0x8c8f94, iron: 0x5d6a78, mvk: 0x7a56c8 };
+
+function pieceVisual(kind: BuildKind, rot: number, material: THREE.Material): THREE.Group {
   const g = new THREE.Group();
-  const gi = Math.max(0, (GRADE_ORDER as unknown as string[]).indexOf(p.grade));
-  const mat = lam(GRADE_COL[Math.min(gi, GRADE_COL.length - 1)]!);
-  if (p.kind === 'stairs') {
-    const L = p.level | 0;
-    const b = baseY(p.gx, p.gz) + L * G;
-    const s = new THREE.Group();
-    s.position.set((p.gx + 0.5) * G, b + G / 2, (p.gz + 0.5) * G);
-    s.rotation.y = (p.rot & 3) * (Math.PI / 2);
-    const ramp = mesh(new THREE.BoxGeometry(G, 0.2, Math.hypot(G, G - 0.2)), mat, 0, 0.1, 0, s);
-    ramp.rotation.x = -Math.atan2(G - 0.2, G);
-    g.add(s);
-    return g;
-  }
-  for (const b of pieceBoxes(p)) {
-    mesh(
-      new THREE.BoxGeometry(b[1] - b[0], b[3] - b[2], b[5] - b[4]),
-      mat,
-      (b[0] + b[1]) / 2,
-      (b[2] + b[3]) / 2,
-      (b[4] + b[5]) / 2,
-      g,
-    );
-  }
-  if (p.kind === 'doorway') {
-    const d = doorOf(p.id);
-    if (d) {
-      const L = p.level | 0;
-      const b0 = baseY(p.gx, p.gz) + L * G;
-      const alongX = (p.rot & 1) === 0;
-      const open = doorOpen(d);
-      const door = mesh(new THREE.BoxGeometry(1.2, 2.2, 0.1), lam(0x7a5230), 0, 1.1, 0);
-      const pv = new THREE.Group();
-      pv.add(door);
-      pv.position.set(alongX ? (p.gx + 0.5) * G : p.gx * G, b0, alongX ? p.gz * G : (p.gz + 0.5) * G);
-      pv.rotation.y = (alongX ? 0 : Math.PI / 2) + (open ? Math.PI / 2 : 0);
-      g.add(pv);
+  const add = (sx: number, sy: number, sz: number, x: number, y: number, z: number): void => {
+    const m = new THREE.Mesh(boxGeo(sx, sy, sz), material);
+    m.position.set(x, y, z);
+    g.add(m);
+  };
+  const f = EDGE[rot & 3] ?? EDGE[0]!;
+  const alongX = f[0] === 0;
+  const ox = f[0] * (G / 2 - 0.15);
+  const oz = f[1] * (G / 2 - 0.15);
+  switch (kind) {
+    case 'foundation':
+      add(G, 1.5, G, 0, -0.75, 0);
+      break;
+    case 'roof':
+      add(G, 0.3, G, 0, H - 0.15, 0);
+      break;
+    case 'wall':
+      add(alongX ? G : 0.3, H, alongX ? 0.3 : G, ox, H / 2, oz);
+      break;
+    case 'doorway': {
+      const off = G / 2 - 0.45;
+      if (alongX) {
+        add(0.9, H, 0.3, -off, H / 2, oz);
+        add(0.9, H, 0.3, off, H / 2, oz);
+        add(1.2, 0.8, 0.3, 0, H - 0.4, oz);
+      } else {
+        add(0.3, H, 0.9, ox, H / 2, -off);
+        add(0.3, H, 0.9, ox, H / 2, off);
+        add(0.3, 0.8, 1.2, ox, H - 0.4, 0);
+      }
+      break;
+    }
+    case 'stairs': {
+      const holder = new THREE.Group();
+      holder.position.y = H / 2;
+      holder.rotation.y = Math.atan2(f[0], f[1]);
+      const ramp = new THREE.Mesh(boxGeo(G - 0.2, 0.25, G * Math.SQRT2), material);
+      ramp.rotation.x = -Math.PI / 4;
+      holder.add(ramp);
+      g.add(holder);
+      break;
     }
   }
   return g;
 }
 
-// ───────────── Синхронизация визуала ─────────────
-const botMeshes = new Map<number, THREE.Group>();
-const boarMeshes = new Map<number, THREE.Group>();
-const carcMeshes = new Map<number, THREE.Group>();
-const pieceMeshes = new Map<number, THREE.Group>();
-const dropMeshes = new Map<number, THREE.Mesh>();
-const dropGeo = new THREE.BoxGeometry(0.4, 0.3, 0.4);
+// ───────────── Динамические слои сцены ─────────────
+const layer = {
+  chunks: new THREE.Group(),
+  nodes: new THREE.Group(),
+  barrels: new THREE.Group(),
+  crates: new THREE.Group(),
+  pois: new THREE.Group(),
+  bots: new THREE.Group(),
+  boars: new THREE.Group(),
+  carcasses: new THREE.Group(),
+  bags: new THREE.Group(),
+  pieces: new THREE.Group(),
+  doors: new THREE.Group(),
+  deploy: new THREE.Group(),
+  proj: new THREE.Group(),
+  fx: new THREE.Group(),
+};
+for (const k of Object.keys(layer) as (keyof typeof layer)[]) scene.add(layer[k]);
 
-function syncMap<T extends { id: number }, O extends THREE.Object3D>(
-  map: Map<number, O>,
+for (const p of world.pois) layer.pois.add(makePoiMesh(p));
+
+const meshMaps = {
+  nodes: new Map<number, THREE.Object3D>(),
+  barrels: new Map<number, THREE.Object3D>(),
+  crates: new Map<number, THREE.Object3D>(),
+  bots: new Map<number, THREE.Object3D>(),
+  boars: new Map<number, THREE.Object3D>(),
+  carcasses: new Map<number, THREE.Object3D>(),
+  bags: new Map<number, THREE.Object3D>(),
+  pieces: new Map<number, THREE.Object3D>(),
+  doors: new Map<number, THREE.Object3D>(),
+  tcs: new Map<number, THREE.Object3D>(),
+  furnaces: new Map<number, THREE.Object3D>(),
+  storages: new Map<number, THREE.Object3D>(),
+  proj: new Map<number, THREE.Object3D>(),
+};
+
+function stream<T extends { id: number }>(
   list: T[],
-  make: (t: T) => O,
-  upd?: (o: O, t: T) => void,
+  map: Map<number, THREE.Object3D>,
+  radius: number,
+  live: (t: T) => boolean,
+  pos: (t: T) => { x: number; z: number },
+  make: (t: T) => THREE.Object3D,
+  parent: THREE.Object3D,
+): void {
+  const px = player.pos.x;
+  const pz = player.pos.z;
+  for (const t of list) {
+    const p = pos(t);
+    const dx = p.x - px;
+    const dz = p.z - pz;
+    const has = map.get(t.id);
+    const r = has ? radius * 1.2 : radius;
+    if (dx * dx + dz * dz < r * r && live(t)) {
+      if (!has) {
+        const o = make(t);
+        map.set(t.id, o);
+        parent.add(o);
+      }
+    } else if (has) {
+      parent.remove(has);
+      map.delete(t.id);
+    }
+  }
+}
+
+function syncList<T extends { id: number }>(
+  list: T[],
+  map: Map<number, THREE.Object3D>,
+  parent: THREE.Object3D,
+  make: (t: T) => THREE.Object3D,
+  update: (o: THREE.Object3D, t: T) => void,
 ): void {
   const seen = new Set<number>();
   for (const t of list) {
@@ -639,1140 +849,1585 @@ function syncMap<T extends { id: number }, O extends THREE.Object3D>(
     let o = map.get(t.id);
     if (!o) {
       o = make(t);
-      scene.add(o);
       map.set(t.id, o);
+      parent.add(o);
     }
-    if (upd) upd(o, t);
+    update(o, t);
   }
   for (const [id, o] of map) {
     if (!seen.has(id)) {
-      scene.remove(o);
+      parent.remove(o);
       map.delete(id);
     }
   }
 }
 
-function updBot(o: THREE.Group, b: any, dt: number): void {
-  o.visible = !!b.alive;
-  if (!b.alive) return;
-  const u = o.userData as any;
-  o.position.set(b.pos.x, b.pos.y, b.pos.z);
-  o.rotation.y = b.yaw;
-  if (u.lx === 0 && u.lz === 0) {
-    u.lx = b.pos.x;
-    u.lz = b.pos.z;
+// ───────────── Террейн ─────────────
+const CHUNK = 64;
+const SEG = 32;
+const VIEW_CH = 5;
+const terrainMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
+const chunkMap = new Map<string, THREE.Mesh>();
+const cWater = new THREE.Color(COLORS.WATER).multiplyScalar(0.75);
+const cBeach = new THREE.Color(COLORS.BEACH);
+const cRoad = new THREE.Color(COLORS.ROAD);
+const tmpCol = new THREE.Color();
+
+function readColor(v: unknown, out: THREE.Color): THREE.Color {
+  if (typeof v === 'number') return out.setHex(v);
+  if (v instanceof THREE.Color) return out.copy(v);
+  if (Array.isArray(v)) {
+    const m = Math.max(v[0], v[1], v[2]) > 1 ? 255 : 1;
+    return out.setRGB(v[0] / m, v[1] / m, v[2] / m);
   }
-  const mv = Math.hypot(b.pos.x - u.lx, b.pos.z - u.lz);
-  u.lx = b.pos.x;
-  u.lz = b.pos.z;
-  u.ph += mv * 2.2;
-  const sw = mv > 0.002 && dt > 0 ? Math.sin(u.ph) * 0.7 : 0;
-  u.legL.rotation.x = sw;
-  u.legR.rotation.x = -sw;
-  u.armL.rotation.x = -sw;
-  u.armR.rotation.x = sw;
-  const hel = b.armor?.helmet as string | null;
-  const che = b.armor?.chest as string | null;
-  u.helm.visible = !!hel;
-  u.chest.visible = !!che;
-  if (hel) (u.helm.material as THREE.MeshLambertMaterial).color.setHex(hel.includes('iron') ? 0x9aa4ad : 0x8a5a2b);
-  if (che) u.chestMat.color.setHex(che.includes('iron') ? 0x9aa4ad : 0x8a5a2b);
-}
-
-function updBoar(o: THREE.Group, b: any): void {
-  o.visible = !!b.alive;
-  if (!b.alive) return;
-  const u = o.userData as any;
-  o.position.set(b.pos.x, b.pos.y, b.pos.z);
-  o.rotation.y = b.yaw;
-  if (u.lx === 0 && u.lz === 0) {
-    u.lx = b.pos.x;
-    u.lz = b.pos.z;
+  if (v && typeof v === 'object' && 'r' in v) {
+    const o = v as { r: number; g: number; b: number };
+    const m = Math.max(o.r, o.g, o.b) > 1 ? 255 : 1;
+    return out.setRGB(o.r / m, o.g / m, o.b / m);
   }
-  const mv = Math.hypot(b.pos.x - u.lx, b.pos.z - u.lz);
-  u.lx = b.pos.x;
-  u.lz = b.pos.z;
-  u.ph += mv * 3;
-  const sw = mv > 0.002 ? Math.sin(u.ph) * 0.6 : 0;
-  (u.legs as THREE.Mesh[]).forEach((l, i) => (l.rotation.x = i % 2 === 0 ? sw : -sw));
+  return out.setHex(0x5a8f3a);
 }
 
-function syncStructures(): void {
-  rebuildIndex();
-  const seen = new Set<number>();
-  for (const p of world.pieces as any[]) {
-    seen.add(p.id);
-    const d = doorOf(p.id);
-    const key = `${p.grade}|${d ? (doorOpen(d) ? 'o' : 'c') : 'n'}`;
-    let o = pieceMeshes.get(p.id);
-    if (o && o.userData.key !== key) {
-      scene.remove(o);
-      o = undefined;
-    }
-    if (!o) {
-      o = makePiece(p);
-      o.userData.key = key;
-      scene.add(o);
-      pieceMeshes.set(p.id, o);
-    }
-  }
-  for (const [id, o] of pieceMeshes) {
-    if (!seen.has(id)) {
-      scene.remove(o);
-      pieceMeshes.delete(id);
-    }
-  }
-  syncMap(carcMeshes, W.carcasses as any[], () => makeCarcass(), (o, c: any) => {
-    o.position.set(c.pos.x, c.pos.y, c.pos.z);
-    const k = 0.4 + 0.6 * Math.min(1, (c.clothLeft + c.leatherLeft) / 50);
-    o.scale.setScalar(k);
-  });
-  syncMap(dropMeshes, world.bags as any[], () => new THREE.Mesh(dropGeo, M.drop), (o, d: any) => {
-    o.position.set(d.pos.x, d.pos.y + 0.2, d.pos.z);
-  });
-  updateNodes();
-}
-
-function syncEntities(dt: number): void {
-  syncMap(botMeshes, W.bots as any[], (b: any) => makeBot(b.id), (o, b) => updBot(o, b, dt));
-  syncMap(boarMeshes, W.boars as any[], () => makeBoar(), (o, b) => updBoar(o, b));
-}
-
-buildTerrain();
-buildNodes();
-
-// ───────────── Предметы ─────────────
-const ITEM_RU: Record<string, string> = {
-  wood: 'Дерево',
-  stone: 'Камень',
-  cloth: 'Ткань',
-  leather: 'Кожа',
-  iron_ore: 'Жел. руда',
-  iron_ingot: 'Жел. слиток',
-  mvk_ore: 'МВК руда',
-  mvk_ingot: 'МВК слиток',
-  bow: 'Лук',
-  revolver: 'Револьвер',
-  ak: 'АК',
-  rifle: 'Винтовка',
-  launcher: 'Ракетница',
-  leather_helmet: 'Кож. шлем',
-  leather_chest: 'Кож. нагрудник',
-  iron_helmet: 'Жел. шлем',
-  iron_chest: 'Жел. нагрудник',
-};
-const ARMOR_SLOT_OF: Record<string, 'helmet' | 'chest'> = {
-  leather_helmet: 'helmet',
-  iron_helmet: 'helmet',
-  leather_chest: 'chest',
-  iron_chest: 'chest',
-};
-const itemName = (id: string): string => ITEM_RU[id] ?? id;
-const slotText = (s: ItemStack | null): string =>
-  s ? `${itemName(s.id as string)}${s.count > 1 ? ' ×' + s.count : ''}${(s as any).hp !== undefined ? ' ' + Math.round((s as any).hp) + '%' : ''}` : '';
-
-type Weapon = 'launcher' | 'ak' | 'rifle' | 'revolver' | 'bow' | 'melee';
-const WEAPON_OF: Record<string, Weapon> = { launcher: 'launcher', ak: 'ak', rifle: 'rifle', revolver: 'revolver', bow: 'bow' };
-const WSTAT: Record<Weapon, { range: number; cd: number }> = {
-  launcher: { range: 60, cd: 3 },
-  rifle: { range: 80, cd: 1.1 },
-  ak: { range: 45, cd: 0.12 },
-  revolver: { range: 30, cd: 0.5 },
-  bow: { range: 35, cd: 1.0 },
-  melee: { range: 2.5, cd: 0.6 },
-};
-const BOW_DMG = Number(BOW_DAMAGE) || 50;
-const REV_DMG = Number(REVOLVER_DAMAGE) || 35;
-const MELEE_DMG = 15;
-const CARCASS_REACH = 3;
-
-// ───────────── DOM / стили ─────────────
-const css = `
-html,body{margin:0;height:100%;overflow:hidden;background:#000;overscroll-behavior:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent;touch-action:none;font:13px -apple-system,system-ui,sans-serif;color:#fff}
-canvas{position:fixed;inset:0;width:100%;height:100%;display:block;z-index:0;touch-action:none}
-.zone{position:fixed;top:0;height:100%;z-index:1;touch-action:none}
-#sz{left:0;width:45%}#lz{right:0;width:55%}
-.sbase{position:absolute;width:100px;height:100px;border-radius:50%;background:rgba(255,255,255,.12);border:2px solid rgba(255,255,255,.35);display:none;pointer-events:none}
-.sknob{position:absolute;left:30px;top:30px;width:40px;height:40px;border-radius:50%;background:rgba(255,255,255,.5)}
-.b{background:rgba(0,0,0,.5);border:1px solid rgba(255,255,255,.35);color:#fff;border-radius:10px;padding:8px 10px;font-size:13px;touch-action:manipulation;-webkit-appearance:none}
-.b.on{background:rgba(60,160,90,.75)}
-#hud{position:fixed;left:calc(env(safe-area-inset-left) + 10px);top:calc(env(safe-area-inset-top) + 8px);z-index:3;pointer-events:none}
-#hpbar{width:140px;height:10px;background:rgba(0,0,0,.5);border-radius:5px;overflow:hidden}
-#hpfill{height:100%;background:#d24a4a;width:100%}
-#tbtns{position:fixed;right:calc(env(safe-area-inset-right) + 8px);top:calc(env(safe-area-inset-top) + 8px);z-index:3;display:flex;flex-direction:column;gap:6px}
-#hotbar{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom) + 8px);z-index:3;display:flex;gap:4px}
-.slot{min-width:52px;height:44px;box-sizing:border-box;background:rgba(0,0,0,.5);border:2px solid rgba(255,255,255,.3);border-radius:8px;color:#fff;font-size:10px;padding:2px;display:flex;align-items:center;justify-content:center;text-align:center;overflow:hidden;touch-action:manipulation}
-.slot.sel{border-color:#ffd24a}
-#act{position:fixed;right:calc(env(safe-area-inset-right) + 18px);bottom:calc(env(safe-area-inset-bottom) + 70px);width:84px;height:84px;border-radius:50%;z-index:3;font-size:15px;background:rgba(210,70,70,.6)}
-.drawer{position:fixed;top:0;bottom:0;width:min(80vw,330px);box-sizing:border-box;background:rgba(14,17,23,.94);z-index:6;padding:calc(env(safe-area-inset-top) + 10px) 12px 12px;transition:transform .2s;overflow:auto}
-#dbag{right:0;transform:translateX(100%)}#dmap{left:0;transform:translateX(-100%)}
-.drawer.open{transform:none}
-.grid{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin:8px 0}
-.grid .slot{min-width:0;height:54px;font-size:11px}
-.arow{display:flex;gap:8px;margin:6px 0}.arow .slot{flex:1;height:54px;font-size:11px}
-#chat{position:fixed;left:calc(env(safe-area-inset-left) + 10px);top:calc(env(safe-area-inset-top) + 48px);width:min(60vw,360px);z-index:3;pointer-events:none;font-size:12px;text-shadow:0 1px 2px #000}
-#chatrow{position:fixed;left:calc(env(safe-area-inset-left) + 10px);right:calc(env(safe-area-inset-right) + 100px);top:calc(env(safe-area-inset-top) + 200px);z-index:7;display:none;gap:6px}
-#chatin{flex:1;font-size:16px;padding:8px;border-radius:8px;border:1px solid #888;background:rgba(0,0,0,.75);color:#fff;-webkit-user-select:text;user-select:text}
-#build{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom) + 62px);z-index:4;display:none;gap:6px;flex-wrap:wrap;justify-content:center;width:min(92vw,420px)}
-#toast{position:fixed;left:50%;transform:translateX(-50%);top:calc(env(safe-area-inset-top) + 100px);z-index:8;background:rgba(0,0,0,.7);padding:6px 12px;border-radius:8px;display:none;pointer-events:none}
-#dead{position:fixed;inset:0;background:rgba(120,0,0,.55);z-index:9;display:none;align-items:center;justify-content:center;font-size:22px;pointer-events:none}
-#hit{position:fixed;inset:0;background:rgba(255,0,0,.25);z-index:2;opacity:0;pointer-events:none;transition:opacity .3s}
-#cross{position:fixed;left:50%;top:50%;width:6px;height:6px;margin:-3px;border-radius:50%;background:rgba(255,255,255,.8);z-index:2;pointer-events:none}
-`;
-const styleEl = document.createElement('style');
-styleEl.textContent = css;
-document.head.appendChild(styleEl);
-
-const $ = (tag: string, cls = '', parent: HTMLElement = document.body, text = ''): HTMLElement => {
-  const e = document.createElement(tag);
-  if (cls) e.className = cls;
-  if (text) e.textContent = text;
-  parent.appendChild(e);
-  return e;
-};
-
-const stickZone = $('div', 'zone');
-stickZone.id = 'sz';
-const lookZone = $('div', 'zone');
-lookZone.id = 'lz';
-const stickBase = $('div', 'sbase', stickZone);
-const stickKnob = $('div', 'sknob', stickBase);
-$('div').id = 'cross';
-const hitFx = $('div');
-hitFx.id = 'hit';
-
-const hud = $('div');
-hud.id = 'hud';
-const hpBar = $('div', '', hud);
-hpBar.id = 'hpbar';
-const hpFill = $('div', '', hpBar);
-hpFill.id = 'hpfill';
-const hudInfo = $('div', '', hud);
-hudInfo.style.cssText = 'margin-top:4px;text-shadow:0 1px 2px #000';
-
-const chatLog = $('div');
-chatLog.id = 'chat';
-const chatRow = $('div');
-chatRow.id = 'chatrow';
-const chatIn = $('input', '', chatRow) as HTMLInputElement;
-chatIn.id = 'chatin';
-chatIn.placeholder = 'Сообщение или /команда';
-chatIn.autocomplete = 'off';
-const chatSend = $('button', 'b', chatRow, 'OK');
-
-const tbtns = $('div');
-tbtns.id = 'tbtns';
-const btnSprint = $('button', 'b', tbtns, 'Спринт: выкл');
-const btnBag = $('button', 'b', tbtns, 'Рюкзак');
-const btnMap = $('button', 'b', tbtns, 'Карта');
-const btnChat = $('button', 'b', tbtns, 'Чат');
-const btnBuild = $('button', 'b', tbtns, 'Стройка');
-
-const hotbarEl = $('div');
-hotbarEl.id = 'hotbar';
-const hotSlots: HTMLElement[] = [];
-for (let i = 0; i < 6; i++) {
-  const s = $('button', 'slot', hotbarEl);
-  s.addEventListener('click', () => {
-    player.inventory.selected = i;
-    refreshHotbar(true);
-  });
-  hotSlots.push(s);
-}
-
-const btnAct = $('button', 'b', document.body, 'Удар');
-btnAct.id = 'act';
-
-const buildEl = $('div');
-buildEl.id = 'build';
-const bKind = $('button', 'b', buildEl);
-const bRot = $('button', 'b', buildEl);
-const bLvl = $('button', 'b', buildEl);
-const bPlace = $('button', 'b', buildEl, 'Поставить');
-const bUp = $('button', 'b', buildEl, 'Улучшить');
-
-const toastEl = $('div');
-toastEl.id = 'toast';
-const deadEl = $('div');
-deadEl.id = 'dead';
-deadEl.textContent = 'Вы погибли';
-
-// шторки
-const dBag = $('div', 'drawer');
-dBag.id = 'dbag';
-const dMap = $('div', 'drawer');
-dMap.id = 'dmap';
-const bagHead = $('div', '', dBag);
-bagHead.style.cssText = 'display:flex;justify-content:space-between;align-items:center';
-$('b', '', bagHead, 'Рюкзак');
-const bagClose = $('button', 'b', bagHead, '✕');
-const armorRow = $('div', 'arow', dBag);
-const armorSlots: Record<'helmet' | 'chest', HTMLElement> = {
-  helmet: $('button', 'slot', armorRow),
-  chest: $('button', 'slot', armorRow),
-};
-const bagGrid = $('div', 'grid', dBag);
-const bagSlots: HTMLElement[] = [];
-for (let i = 0; i < 10; i++) {
-  const s = $('button', 'slot', bagGrid);
-  s.addEventListener('click', () => {
-    onBackpackSlot(i);
-    refreshBag();
-    refreshHotbar(true);
-  });
-  bagSlots.push(s);
-}
-const bagHint = $('div', '', dBag, 'Тап по слоту рюкзака меняет его с выбранным слотом хотбара. Броня надевается тапом.');
-bagHint.style.cssText = 'font-size:11px;opacity:.7;margin-top:6px';
-
-const mapHead = $('div', '', dMap);
-mapHead.style.cssText = 'display:flex;justify-content:space-between;align-items:center';
-$('b', '', mapHead, 'Карта');
-const mapClose = $('button', 'b', mapHead, '✕');
-const MAPS = 280;
-const mapCv = $('canvas', '', dMap) as HTMLCanvasElement;
-mapCv.width = MAPS;
-mapCv.height = MAPS;
-mapCv.style.cssText = 'position:static;width:100%;height:auto;margin-top:8px;border-radius:8px;touch-action:none';
-const mapCtx = mapCv.getContext('2d')!;
-let terrainCv: HTMLCanvasElement | null = null;
-
-function toast(msg: string): void {
-  toastEl.textContent = msg;
-  toastEl.style.display = 'block';
-  clearTimeout((toast as any)._t);
-  (toast as any)._t = setTimeout(() => (toastEl.style.display = 'none'), 2200);
-}
-
-// ───────────── Состояние ввода ─────────────
-let sprint = false;
-let fly = false;
-let isAdmin = false;
-let vy = 0;
-let actCd = 0;
-let actHeld = false;
-let respawnT = 0;
-let deathHandled = false;
-let lastHp = 100;
-let stickId = -1;
-let lookId = -1;
-let lookX = 0;
-let lookY = 0;
-const stickV = { x: 0, y: 0 };
-const keys = new Set<string>();
-const SR = 50;
-
-stickZone.addEventListener('pointerdown', (e) => {
-  if (stickId !== -1) return;
-  stickId = e.pointerId;
-  stickZone.setPointerCapture(e.pointerId);
-  stickBase.style.display = 'block';
-  stickBase.style.left = e.clientX - 50 + 'px';
-  stickBase.style.top = e.clientY - 50 + 'px';
-  (stickZone as any)._ox = e.clientX;
-  (stickZone as any)._oy = e.clientY;
-  stickKnob.style.left = '30px';
-  stickKnob.style.top = '30px';
-});
-stickZone.addEventListener('pointermove', (e) => {
-  if (e.pointerId !== stickId) return;
-  let dx = e.clientX - (stickZone as any)._ox;
-  let dy = e.clientY - (stickZone as any)._oy;
-  const l = Math.hypot(dx, dy);
-  if (l > SR) {
-    dx = (dx / l) * SR;
-    dy = (dy / l) * SR;
-  }
-  stickV.x = dx / SR;
-  stickV.y = dy / SR;
-  stickKnob.style.left = 30 + dx + 'px';
-  stickKnob.style.top = 30 + dy + 'px';
-});
-const stickEnd = (e: PointerEvent): void => {
-  if (e.pointerId !== stickId) return;
-  stickId = -1;
-  stickV.x = 0;
-  stickV.y = 0;
-  stickBase.style.display = 'none';
-};
-stickZone.addEventListener('pointerup', stickEnd);
-stickZone.addEventListener('pointercancel', stickEnd);
-
-lookZone.addEventListener('pointerdown', (e) => {
-  if (lookId !== -1) return;
-  lookId = e.pointerId;
-  lookZone.setPointerCapture(e.pointerId);
-  lookX = e.clientX;
-  lookY = e.clientY;
-});
-lookZone.addEventListener('pointermove', (e) => {
-  if (e.pointerId !== lookId) return;
-  player.yaw -= (e.clientX - lookX) * 0.005;
-  player.pitch = clamp(player.pitch - (e.clientY - lookY) * 0.005, -1.5, 1.5);
-  lookX = e.clientX;
-  lookY = e.clientY;
-});
-const lookEnd = (e: PointerEvent): void => {
-  if (e.pointerId === lookId) lookId = -1;
-};
-lookZone.addEventListener('pointerup', lookEnd);
-lookZone.addEventListener('pointercancel', lookEnd);
-
-btnAct.addEventListener('pointerdown', (e) => {
-  e.preventDefault();
-  btnAct.setPointerCapture(e.pointerId);
-  actHeld = true;
-});
-const actEnd = (): void => {
-  actHeld = false;
-};
-btnAct.addEventListener('pointerup', actEnd);
-btnAct.addEventListener('pointercancel', actEnd);
-
-function setSprint(v: boolean): void {
-  sprint = v;
-  btnSprint.textContent = 'Спринт: ' + (v ? 'вкл' : 'выкл');
-  btnSprint.classList.toggle('on', v);
-}
-btnSprint.addEventListener('click', () => setSprint(!sprint));
-
-function toggleDrawer(which: 'bag' | 'map', force?: boolean): void {
-  const d = which === 'bag' ? dBag : dMap;
-  const open = force ?? !d.classList.contains('open');
-  dBag.classList.remove('open');
-  dMap.classList.remove('open');
-  if (open) {
-    d.classList.add('open');
-    if (which === 'bag') refreshBag();
-    else drawMap();
-  }
-}
-btnBag.addEventListener('click', () => toggleDrawer('bag'));
-btnMap.addEventListener('click', () => toggleDrawer('map'));
-bagClose.addEventListener('click', () => toggleDrawer('bag', false));
-mapClose.addEventListener('click', () => toggleDrawer('map', false));
-
-function showChat(v: boolean): void {
-  chatRow.style.display = v ? 'flex' : 'none';
-  if (v) chatIn.focus();
-  else chatIn.blur();
-}
-btnChat.addEventListener('click', () => showChat(chatRow.style.display !== 'flex'));
-chatSend.addEventListener('click', () => sendChat());
-chatIn.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') sendChat();
-  if (e.key === 'Escape') showChat(false);
-});
-function sendChat(): void {
-  const t = chatIn.value;
-  chatIn.value = '';
-  submitChat(t);
-  showChat(false);
-}
-
-window.addEventListener('keydown', (e) => {
-  if (document.activeElement === chatIn) return;
-  if (e.code === 'Enter') {
-    e.preventDefault();
-    showChat(true);
-    return;
-  }
-  keys.add(e.code);
-  if (e.code === 'KeyF') setSprint(!sprint);
-  if (e.code === 'KeyB') toggleDrawer('bag');
-  if (e.code === 'KeyM') toggleDrawer('map');
-  if (e.code === 'KeyE') actHeld = true;
-  if (e.code === 'Space' && !fly && vy === 0) vy = 7;
-  if (/^Digit[1-6]$/.test(e.code)) {
-    player.inventory.selected = Number(e.code.slice(5)) - 1;
-    refreshHotbar(true);
-  }
-});
-window.addEventListener('keyup', (e) => {
-  keys.delete(e.code);
-  if (e.code === 'KeyE') actHeld = false;
-});
-window.addEventListener('wheel', (e) => {
-  const n = 6;
-  player.inventory.selected = (player.inventory.selected + (e.deltaY > 0 ? 1 : n - 1)) % n;
-  refreshHotbar(true);
-});
-window.addEventListener('resize', () => {
-  renderer.setSize(window.innerWidth, window.innerHeight);
-  camera.aspect = window.innerWidth / window.innerHeight;
-  camera.updateProjectionMatrix();
-});
-document.addEventListener('gesturestart', (e) => e.preventDefault());
-document.addEventListener('contextmenu', (e) => e.preventDefault());
-
-// ───────────── Инвентарь UI ─────────────
-function onBackpackSlot(i: number): void {
-  const inv = player.inventory;
-  const st: ItemStack | null = inv.backpack[i];
-  const hs: ItemStack | null = inv.hotbar[inv.selected];
-  if (!st) {
-    if (hs) {
-      inv.backpack[i] = hs;
-      inv.hotbar[inv.selected] = null;
-    }
-    return;
-  }
-  const slot = ARMOR_SLOT_OF[st.id as string];
-  if (slot) {
-    const old = player.armor[slot] as ItemId | null;
-    player.armor[slot] = st.id;
-    if (st.count > 1) {
-      st.count -= 1;
-      if (old) addItemOrDrop(W, player, makeStack(old, 1));
-    } else inv.backpack[i] = old ? makeStack(old, 1) : null;
-    return;
-  }
-  inv.hotbar[inv.selected] = st;
-  inv.backpack[i] = hs;
-}
-
-function onArmorSlot(slot: 'helmet' | 'chest'): void {
-  const id = player.armor[slot] as ItemId | null;
-  if (!id) return;
-  const free = (player.inventory.backpack as (ItemStack | null)[]).findIndex((s) => !s);
-  if (free < 0) {
-    toast('Рюкзак полон');
-    return;
-  }
-  player.inventory.backpack[free] = makeStack(id, 1);
-  player.armor[slot] = null;
-  refreshBag();
-}
-armorSlots.helmet.addEventListener('click', () => onArmorSlot('helmet'));
-armorSlots.chest.addEventListener('click', () => onArmorSlot('chest'));
-
-function refreshBag(): void {
-  bagSlots.forEach((el, i) => (el.textContent = slotText(player.inventory.backpack[i])));
-  armorSlots.helmet.textContent = 'Шлем: ' + (player.armor.helmet ? itemName(player.armor.helmet) : '—');
-  armorSlots.chest.textContent = 'Нагрудн.: ' + (player.armor.chest ? itemName(player.armor.chest) : '—');
-}
-
-let hotSig = '';
-function refreshHotbar(force = false): void {
-  const inv = player.inventory;
-  const sig = JSON.stringify(inv.hotbar.map((s: ItemStack | null) => (s ? [s.id, s.count] : 0))) + inv.selected;
-  if (!force && sig === hotSig) return;
-  hotSig = sig;
-  hotSlots.forEach((el, i) => {
-    el.textContent = slotText(inv.hotbar[i]) || String(i + 1);
-    el.classList.toggle('sel', i === inv.selected);
-    el.style.opacity = inv.hotbar[i] ? '1' : '0.6';
-  });
-}
-
-// ───────────── Карта ─────────────
-function drawMap(): void {
-  if (!terrainCv) {
-    terrainCv = document.createElement('canvas');
-    const N = 140;
-    terrainCv.width = N;
-    terrainCv.height = N;
-    const c = terrainCv.getContext('2d')!;
-    const img = c.createImageData(N, N);
-    const col = new THREE.Color();
-    for (let j = 0; j < N; j++) {
-      for (let i = 0; i < N; i++) {
-        const x = ((i + 0.5) / N) * MAP_HALF * 2 - MAP_HALF;
-        const z = ((j + 0.5) / N) * MAP_HALF * 2 - MAP_HALF;
-        terrainColor(x, z, getHeight(x, z), col);
-        const k = (j * N + i) * 4;
-        img.data[k] = col.r * 255;
-        img.data[k + 1] = col.g * 255;
-        img.data[k + 2] = col.b * 255;
-        img.data[k + 3] = 255;
-      }
-    }
-    c.putImageData(img, 0, 0);
-  }
-  mapCtx.imageSmoothingEnabled = false;
-  mapCtx.drawImage(terrainCv, 0, 0, MAPS, MAPS);
-  const mx = (x: number): number => ((x + MAP_HALF) / (MAP_HALF * 2)) * MAPS;
-  for (const poi of world.pois as any[]) {
-    mapCtx.beginPath();
-    mapCtx.arc(mx(poi.pos.x), mx(poi.pos.z), Math.max(3, (poi.flatRadius / (MAP_HALF * 2)) * MAPS), 0, Math.PI * 2);
-    mapCtx.strokeStyle = poi.safeZone ? '#44ff88' : '#ffffff';
-    mapCtx.lineWidth = 2;
-    mapCtx.stroke();
-  }
-  const px = mx(player.pos.x);
-  const pz = mx(player.pos.z);
-  const fx = Math.sin(player.yaw);
-  const fz = Math.cos(player.yaw);
-  mapCtx.beginPath();
-  mapCtx.moveTo(px + fx * 9, pz + fz * 9);
-  mapCtx.lineTo(px - fz * 5 - fx * 5, pz + fx * 5 - fz * 5);
-  mapCtx.lineTo(px + fz * 5 - fx * 5, pz - fx * 5 - fz * 5);
-  mapCtx.closePath();
-  mapCtx.fillStyle = '#ff3a3a';
-  mapCtx.fill();
-}
-
-// ───────────── Движение игрока ─────────────
-function tryPos(x: number, y: number, z: number): boolean {
-  if (Math.abs(x) > MAP_HALF - 1 || Math.abs(z) > MAP_HALF - 1) return false;
-  if (collides(x, y, z)) return false;
-  if (fly) return y >= getHeight(x, z) + 0.05;
-  if (getHeight(x, z) < WL - 1.0) return false;
-  return groundAt(x, z, player.pos.y) - player.pos.y <= 0.6;
-}
-
-function moveInput(): { fw: number; sd: number; up: number } {
-  let fw = -stickV.y;
-  let sd = stickV.x;
-  if (keys.has('KeyW') || keys.has('ArrowUp')) fw += 1;
-  if (keys.has('KeyS') || keys.has('ArrowDown')) fw -= 1;
-  if (keys.has('KeyD') || keys.has('ArrowRight')) sd += 1;
-  if (keys.has('KeyA') || keys.has('ArrowLeft')) sd -= 1;
-  const l = Math.hypot(fw, sd);
-  if (l > 1) {
-    fw /= l;
-    sd /= l;
-  }
-  const up = (keys.has('Space') ? 1 : 0) - (keys.has('KeyC') || keys.has('ShiftLeft') ? 1 : 0);
-  return { fw, sd, up };
-}
-
-function movePlayer(dt: number): void {
-  const { fw, sd, up } = moveInput();
-  const sp = sprint ? SPRINT : WALK;
-  const sy = Math.sin(player.yaw);
-  const cy = Math.cos(player.yaw);
-  const cp = fly ? Math.cos(player.pitch) : 1;
-  const dx = sy * cp * fw + -cy * sd;
-  const dz = cy * cp * fw + sy * sd;
-  const dy = fly ? Math.sin(player.pitch) * fw + up : 0;
-  const len = Math.hypot(dx, dy, dz);
-  const p = player.pos as { x: number; y: number; z: number };
-  if (len > 1e-4) {
-    const dist = sp * Math.min(1, len) * dt;
-    const n = Math.max(1, Math.ceil(dist / MAX_SUBSTEP));
-    const step = dist / n;
-    const ux = dx / len;
-    const uy = dy / len;
-    const uz = dz / len;
-    for (let i = 0; i < n; i++) {
-      if (tryPos(p.x + ux * step, p.y, p.z)) p.x += ux * step;
-      if (tryPos(p.x, p.y, p.z + uz * step)) p.z += uz * step;
-      if (fly && uy !== 0 && tryPos(p.x, p.y + uy * step, p.z)) p.y += uy * step;
-      if (!fly) {
-        const g = groundAt(p.x, p.z, p.y);
-        if (g > p.y) p.y = g;
-      }
-    }
-  }
-  if (!fly) {
-    const g = groundAt(p.x, p.z, p.y);
-    if (p.y > g + 0.02 || vy > 0) {
-      vy -= 25 * dt;
-      p.y += vy * dt;
-      if (p.y <= g) {
-        p.y = g;
-        vy = 0;
-      }
-    } else {
-      p.y = g;
-      vy = 0;
-    }
-  } else vy = 0;
-}
-
-// ───────────── Бой и взаимодействие ─────────────
-const tracers: { o: THREE.Line; ttl: number }[] = [];
-function addTracer(a: THREE.Vector3, b: THREE.Vector3): void {
-  const o = new THREE.Line(
-    new THREE.BufferGeometry().setFromPoints([a, b]),
-    new THREE.LineBasicMaterial({ color: 0xffe080 }),
-  );
-  scene.add(o);
-  tracers.push({ o, ttl: 0.08 });
-}
-
-function lookDir(): { x: number; y: number; z: number } {
-  const cp = Math.cos(player.pitch);
-  return { x: Math.sin(player.yaw) * cp, y: Math.sin(player.pitch), z: Math.cos(player.yaw) * cp };
-}
-
-interface Hit {
-  t: number;
-  pt: { x: number; y: number; z: number };
-  kind: 'bot' | 'boar' | 'terrain' | 'build' | null;
-  ent?: any;
-}
-
-function rayCast(o: { x: number; y: number; z: number }, d: { x: number; y: number; z: number }, maxD: number): Hit {
-  for (let t = 0.3; t <= maxD; t += 0.4) {
-    const x = o.x + d.x * t;
-    const y = o.y + d.y * t;
-    const z = o.z + d.z * t;
-    const pt = { x, y, z };
-    if (y < getHeight(x, z)) return { t, pt, kind: 'terrain' };
-    if (solidAt(x, y, z)) return { t, pt, kind: 'build' };
-    for (const [list, kind, h] of [
-      [W.bots as any[], 'bot', PH],
-      [W.boars as any[], 'boar', 0.95],
-    ] as [any[], 'bot' | 'boar', number][]) {
-      for (const e of list) {
-        if (!e.alive) continue;
-        if (Math.hypot(e.pos.x - x, e.pos.z - z) < 0.5 && y >= e.pos.y && y <= e.pos.y + h) {
-          return { t, pt, kind, ent: e };
-        }
-      }
-    }
-  }
-  return { t: maxD, pt: { x: o.x + d.x * maxD, y: o.y + d.y * maxD, z: o.z + d.z * maxD }, kind: null };
-}
-
-function toggleNearDoor(): boolean {
-  for (const d of world.doors as any[]) {
-    const p = (world.pieces as any[]).find((q) => q.id === d.pieceId);
-    if (!p) continue;
-    const cx = (p.rot & 1) === 0 ? (p.gx + 0.5) * G : p.gx * G;
-    const cz = (p.rot & 1) === 0 ? p.gz * G : (p.gz + 0.5) * G;
-    if (Math.hypot(cx - player.pos.x, cz - player.pos.z) > 3) continue;
-    if (BM.toggleDoor) BM.toggleDoor(world, player, d.id ?? d.pieceId);
-    else if ('open' in d || !('isOpen' in d)) d.open = !d.open;
-    else d.isOpen = !d.isOpen;
-    return true;
+function nearRoad(x: number, z: number): boolean {
+  for (const r of world.roads) {
+    const abx = r.b.x - r.a.x;
+    const abz = r.b.z - r.a.z;
+    const l2 = abx * abx + abz * abz || 1;
+    const t = clamp(((x - r.a.x) * abx + (z - r.a.z) * abz) / l2, 0, 1);
+    const dx = x - (r.a.x + abx * t);
+    const dz = z - (r.a.z + abz * t);
+    const hw = r.width / 2;
+    if (dx * dx + dz * dz <= hw * hw) return true;
   }
   return false;
 }
 
-function attack(): void {
-  if (!player.alive || actCd > 0) return;
-  const inv = player.inventory;
-  const st: ItemStack | null = inv.hotbar[inv.selected];
-  const weapon: Weapon = (st && WEAPON_OF[st.id as string]) || 'melee';
-  const stat = WSTAT[weapon];
-  const pos = player.pos;
-  const safe = inSafeZone(W, pos.x, pos.z);
-  if (weapon !== 'melee' && safe) {
-    toast('В безопасной зоне нельзя стрелять');
-    actCd = 0.5;
-    return;
+function terrainColorAt(x: number, z: number, h: number, out: THREE.Color): THREE.Color {
+  if (h <= WATER_LEVEL) {
+    const depth = clamp(-h / 25, 0, 1);
+    return out.copy(cBeach).multiplyScalar(0.55).lerp(cWater, 0.5 + depth * 0.5);
   }
-  actCd = stat.cd;
-  const o = { x: pos.x, y: pos.y + EYE, z: pos.z };
-  const d = lookDir();
-
-  if (weapon === 'melee') {
-    // туша
-    let bc: any = null;
-    let bd = CARCASS_REACH;
-    for (const c of W.carcasses as any[]) {
-      const dd = Math.hypot(c.pos.x - pos.x, c.pos.z - pos.z);
-      if (dd < bd) {
-        bd = dd;
-        bc = c;
-      }
-    }
-    if (bc) {
-      harvestCarcass(W, player, bc.id);
-      actCd = GCD;
-      return;
-    }
-    // ресурс
-    let bn: any = null;
-    let nd = 3;
-    for (const n of world.nodes as any[]) {
-      if (n.alive === false) continue;
-      const dx = n.pos.x - pos.x;
-      const dz = n.pos.z - pos.z;
-      const dd = Math.hypot(dx, dz);
-      if (dd < nd && (dx * d.x + dz * d.z) / (dd || 1) > 0.2) {
-        nd = dd;
-        bn = n;
-      }
-    }
-    if (bn) {
-      const res = (harvestNode as any)(bn, st ? st.id : 'hand') as {
-        item: ItemId;
-        amount: number;
-        depleted: boolean;
-      } | null;
-      if (res && res.amount > 0) addItemOrDrop(W, player, makeStack(res.item, res.amount));
-      actCd = GCD;
-      return;
-    }
-    if (toggleNearDoor()) return;
-
-    // ближний бой по сущностям
-    const mh = rayCast(o, d, stat.range);
-    if (mh.ent && (mh.kind === 'bot' || mh.kind === 'boar')) {
-      (damageEntity as any)(W, mh.kind, mh.ent.id, MELEE_DMG, { kind: 'player', id: player.id });
-    }
-    return;
-  }
-
-  // ───── Дальний бой ─────
-  const hit = rayCast(o, d, stat.range);
-  const from = new THREE.Vector3(o.x + d.x * 0.6, o.y - 0.15, o.z + d.z * 0.6);
-  const to = new THREE.Vector3(hit.pt.x, hit.pt.y, hit.pt.z);
-
-  if (weapon === 'launcher') {
-    addTracer(from, to);
-    const res = (explode as any)(W, hit.pt, player.id, d);
-    (applyExplosionEvents as any)(W, res.events, { kind: 'player', id: player.id });
-    return;
-  }
-
-  addTracer(from, to);
-  if (!hit.ent || (hit.kind !== 'bot' && hit.kind !== 'boar')) return;
-
-  let dmg = 0;
-  if (weapon === 'ak' || weapon === 'rifle') {
-    const zone: 'head' | 'body' = hit.pt.y >= hit.ent.pos.y + PH * 0.72 ? 'head' : 'body';
-    const tier: 'none' | 'leather' | 'iron' =
-      hit.kind === 'boar' ? 'none' : (armorTierForZone as any)(hit.ent.armor, zone);
-    dmg = (GUN_DAMAGE as any)[weapon][tier][zone === 'head' ? 0 : 1];
-  } else if (weapon === 'bow') dmg = BOW_DMG;
-  else if (weapon === 'revolver') dmg = REV_DMG;
-
-  (damageEntity as any)(W, hit.kind, hit.ent.id, dmg, { kind: 'player', id: player.id });
+  if (h < BEACH_MAX) return out.copy(cBeach);
+  if (nearRoad(x, z)) return out.copy(cRoad);
+  return readColor(getTerrainColor(x, z), out);
 }
 
-// ───────────── Режим стройки ─────────────
-const BUILD_KINDS = ['foundation', 'wall', 'doorway', 'roof', 'stairs'] as unknown as BuildKind[];
-const KIND_RU: Record<string, string> = {
-  foundation: 'Фундамент',
-  wall: 'Стена',
-  doorway: 'Дверной проём',
-  roof: 'Крыша',
-  stairs: 'Лестница',
-};
-const MAX_LEVEL: number = (BUILD as any).MAX_LEVEL ?? 4;
-const bs: { on: boolean; kind: BuildKind; rot: number; level: number } = {
-  on: false,
-  kind: BUILD_KINDS[0]!,
-  rot: 0,
-  level: 0,
-};
-
-function buildCell(): { gx: number; gz: number } {
-  const reach = 3;
-  const x = player.pos.x + Math.sin(player.yaw) * reach;
-  const z = player.pos.z + Math.cos(player.yaw) * reach;
-  return { gx: Math.floor(x / G), gz: Math.floor(z / G) };
+function buildChunk(cx: number, cz: number): THREE.Mesh {
+  const geo = new THREE.PlaneGeometry(CHUNK, CHUNK, SEG, SEG);
+  geo.rotateX(-Math.PI / 2);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const col = new Float32Array(pos.count * 3);
+  const ox = cx * CHUNK + CHUNK / 2;
+  const oz = cz * CHUNK + CHUNK / 2;
+  for (let i = 0; i < pos.count; i++) {
+    const x = ox + pos.getX(i);
+    const z = oz + pos.getZ(i);
+    const h = getHeight(x, z);
+    pos.setXYZ(i, x, h, z);
+    terrainColorAt(x, z, h, tmpCol);
+    col[i * 3] = tmpCol.r;
+    col[i * 3 + 1] = tmpCol.g;
+    col[i * 3 + 2] = tmpCol.b;
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  geo.computeBoundingSphere();
+  geo.computeBoundingBox();
+  return new THREE.Mesh(geo, terrainMat);
 }
 
-const ghost = new THREE.Mesh(
-  new THREE.BoxGeometry(G, G, G),
-  new THREE.MeshBasicMaterial({ color: 0x66ccff, wireframe: true, transparent: true, opacity: 0.6 }),
+let chunkBudget = 0;
+function updateChunks(): void {
+  const pcx = Math.floor(player.pos.x / CHUNK);
+  const pcz = Math.floor(player.pos.z / CHUNK);
+  chunkBudget = 3;
+  const wanted: [number, number, number][] = [];
+  for (let dx = -VIEW_CH; dx <= VIEW_CH; dx++) {
+    for (let dz = -VIEW_CH; dz <= VIEW_CH; dz++) {
+      const cx = pcx + dx;
+      const cz = pcz + dz;
+      if (Math.abs(cx * CHUNK + CHUNK / 2) > MAP_HALF + CHUNK || Math.abs(cz * CHUNK + CHUNK / 2) > MAP_HALF + CHUNK) continue;
+      wanted.push([cx, cz, dx * dx + dz * dz]);
+    }
+  }
+  wanted.sort((a, b) => a[2] - b[2]);
+  for (const [cx, cz] of wanted) {
+    const k = `${cx},${cz}`;
+    if (chunkMap.has(k)) continue;
+    if (chunkBudget-- <= 0) break;
+    const m = buildChunk(cx, cz);
+    chunkMap.set(k, m);
+    layer.chunks.add(m);
+  }
+  for (const [k, m] of chunkMap) {
+    const [sx, sz] = k.split(',').map(Number) as [number, number];
+    if (Math.abs(sx - pcx) > VIEW_CH + 2 || Math.abs(sz - pcz) > VIEW_CH + 2) {
+      layer.chunks.remove(m);
+      m.geometry.dispose();
+      chunkMap.delete(k);
+    }
+  }
+}
+
+const water = new THREE.Mesh(
+  new THREE.PlaneGeometry(2600, 2600).rotateX(-Math.PI / 2),
+  new THREE.MeshLambertMaterial({ color: COLORS.WATER, transparent: true, opacity: 0.8 }),
 );
-ghost.visible = false;
-scene.add(ghost);
+water.position.y = WATER_LEVEL;
+scene.add(water);
 
-function refreshBuildUi(): void {
-  buildEl.style.display = bs.on ? 'flex' : 'none';
-  btnBuild.classList.toggle('on', bs.on);
-  bKind.textContent = KIND_RU[bs.kind as string] ?? String(bs.kind);
-  bRot.textContent = 'Поворот: ' + bs.rot * 90 + '°';
-  bLvl.textContent = 'Этаж: ' + (bs.level + 1);
+// ───────────── Оружие в руках (вид от первого лица) ─────────────
+const heldRoot = new THREE.Group();
+camera.add(heldRoot);
+const heldCache = new Map<string, THREE.Group>();
+function makeHeld(id: ItemId | null): THREE.Group {
+  const key = id ?? 'hand';
+  const cached = heldCache.get(key);
+  if (cached) return cached;
+  const g = new THREE.Group();
+  const cyl = (r: number, l: number, col: number, x: number, y: number, z: number, rx = 0): THREE.Mesh => {
+    const m = mk(new THREE.CylinderGeometry(r, r, l, 8), col, x, y, z);
+    m.rotation.x = rx;
+    return m;
+  };
+  switch (id) {
+    case 'stone_axe':
+    case 'iron_axe':
+      g.add(cyl(0.025, 0.6, 0x5a3a1e, 0, 0.1, 0));
+      g.add(mk(boxGeo(0.28, 0.12, 0.05), id === 'iron_axe' ? 0x9aa4ad : 0x8d9096, 0.1, 0.32, 0));
+      break;
+    case 'stone_pickaxe':
+    case 'iron_pickaxe':
+      g.add(cyl(0.025, 0.6, 0x5a3a1e, 0, 0.1, 0));
+      g.add(mk(boxGeo(0.45, 0.07, 0.05), id === 'iron_pickaxe' ? 0x9aa4ad : 0x8d9096, 0, 0.4, 0));
+      break;
+    case 'mallet':
+      g.add(cyl(0.025, 0.55, 0x5a3a1e, 0, 0.1, 0));
+      g.add(mk(boxGeo(0.22, 0.14, 0.14), 0x6b4423, 0, 0.4, 0));
+      break;
+    case 'bow': {
+      const arc = mk(new THREE.TorusGeometry(0.35, 0.025, 6, 16, Math.PI), 0x7a4e24, 0, 0.1, 0);
+      g.add(arc);
+      break;
+    }
+    case 'revolver':
+      g.add(mk(boxGeo(0.06, 0.1, 0.3), 0x333338, 0, 0, 0));
+      g.add(mk(boxGeo(0.05, 0.14, 0.07), 0x5a3a1e, 0, -0.1, 0.1));
+      break;
+    case 'ak':
+      g.add(mk(boxGeo(0.07, 0.1, 0.8), 0x2b2b30, 0, 0, 0));
+      g.add(mk(boxGeo(0.06, 0.2, 0.1), 0x5a3a1e, 0, -0.14, 0.05));
+      break;
+    case 'rifle':
+      g.add(mk(boxGeo(0.06, 0.08, 1.0), 0x3a2f24, 0, 0, 0));
+      break;
+    case 'launcher': {
+      const t = cyl(0.08, 0.9, 0x4b5a3a, 0, 0, 0, Math.PI / 2);
+      g.add(t);
+      break;
+    }
+    default:
+      g.add(mk(gRockSm, id ? 0x8d9096 : 0xe0b48f, 0, 0, 0)).scale.setScalar(0.18);
+  }
+  g.position.set(0.32, -0.3, -0.55);
+  g.rotation.y = -0.15;
+  heldCache.set(key, g);
+  return g;
+}
+let heldCur: THREE.Group | null = null;
+let swing = 0;
+function updateHeld(dt: number): void {
+  const s = getSelectedStack(player.inventory);
+  const g = makeHeld(s ? s.id : null);
+  if (g !== heldCur) {
+    if (heldCur) heldRoot.remove(heldCur);
+    heldRoot.add(g);
+    heldCur = g;
+  }
+  swing = Math.max(0, swing - dt * 4);
+  heldRoot.rotation.x = -swing * 0.9;
 }
 
-function buildReport(res: any, okMsg: string): void {
-  if (res === false || res === null || res === undefined) {
-    toast('Нельзя здесь');
-    return;
-  }
-  if (typeof res === 'string') {
-    toast(res);
-    return;
-  }
-  if (typeof res === 'object') {
-    if (res.ok === false || res.success === false) {
-      toast(String(res.error ?? res.reason ?? res.message ?? 'Нельзя здесь'));
-      return;
+// ───────────── Состояние и вспомогательное ─────────────
+const ctl = {
+  sprint: false,
+  fly: false,
+  vy: 0,
+  joy: { x: 0, y: 0 },
+  keys: new Set<string>(),
+  attackHeld: false,
+  jump: false,
+};
+let atkCd = 0;
+let splintCd = 0;
+let launcherReload = 0;
+let launcherCheck = 0;
+let lastSelId = '';
+let hurtT = 0;
+let lastHp = player.hp;
+let hitT = 0;
+const nodeRespawn = new Map<number, number>();
+const barrelRespawn = new Map<number, number>();
+const barrelMax = new Map<number, number>();
+for (const b of world.barrels) barrelMax.set(b.id, b.hp);
+
+const fxList: { obj: THREE.Object3D; life: number; max: number; grow: boolean }[] = [];
+function addExplosionFx(p: Vec3): void {
+  const m = new THREE.Mesh(gSphere, new THREE.MeshBasicMaterial({ color: 0xff8a2a, transparent: true, opacity: 0.8 }));
+  m.position.set(p.x, p.y, p.z);
+  layer.fx.add(m);
+  fxList.push({ obj: m, life: 0.5, max: 0.5, grow: true });
+}
+function addTracer(o: THREE.Vector3, d: THREE.Vector3, len: number): void {
+  const a = o.clone().addScaledVector(d, 1.0);
+  const b = o.clone().addScaledVector(d, len);
+  const line = new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints([a, b]),
+    new THREE.LineBasicMaterial({ color: 0xffe9a0, transparent: true, opacity: 0.8 }),
+  );
+  layer.fx.add(line);
+  fxList.push({ obj: line, life: 0.06, max: 0.06, grow: false });
+}
+function updateFx(dt: number): void {
+  for (let i = fxList.length - 1; i >= 0; i--) {
+    const f = fxList[i]!;
+    f.life -= dt;
+    const k = 1 - f.life / f.max;
+    if (f.grow) f.obj.scale.setScalar(0.5 + k * EXPL_R);
+    const m = (f.obj as THREE.Mesh).material as THREE.Material;
+    m.opacity = Math.max(0, 0.8 * (1 - k));
+    if (f.life <= 0) {
+      layer.fx.remove(f.obj);
+      if (!f.grow) (f.obj as THREE.Line).geometry.dispose();
+      fxList.splice(i, 1);
     }
   }
-  toast(okMsg);
+}
+const EXPL_R = 3.8;
+
+// ───────────── UI ─────────────
+const styleEl = document.createElement('style');
+styleEl.textContent = `
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+html,body{margin:0;position:fixed;inset:0;width:100%;height:100%;overflow:hidden;background:#000;overscroll-behavior:none;touch-action:none;font-family:-apple-system,system-ui,sans-serif;color:#fff}
+#game{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+#ui{position:fixed;inset:0;pointer-events:none;z-index:5;font-size:13px}
+#ui .pb{pointer-events:auto;touch-action:none}
+#zoneL,#zoneR{position:absolute;top:0;bottom:0}
+#zoneL{left:0;width:45%}#zoneR{right:0;width:55%}
+#joy{position:absolute;width:112px;height:112px;margin:-56px 0 0 -56px;border-radius:50%;border:2px solid #fff6;background:#ffffff18;display:none}
+#knob{position:absolute;left:36px;top:36px;width:40px;height:40px;border-radius:50%;background:#fffa}
+#cross{position:absolute;left:50%;top:50%;width:14px;height:14px;margin:-7px;border:2px solid #fff9;border-radius:50%}
+#hitm{position:absolute;left:50%;top:50%;width:26px;height:26px;margin:-13px;border:3px solid #f44;border-radius:50%;opacity:0}
+#hurt{position:absolute;inset:0;background:radial-gradient(transparent 40%,#f00a);opacity:0}
+#hpw{position:absolute;left:calc(10px + env(safe-area-inset-left));top:calc(10px + env(safe-area-inset-top));width:150px;height:18px;background:#0008;border-radius:9px;overflow:hidden}
+#hpf{height:100%;background:#d33;width:100%}#hpt{position:absolute;inset:0;text-align:center;line-height:18px;font-size:12px}
+#clock{position:absolute;left:calc(10px + env(safe-area-inset-left));top:calc(34px + env(safe-area-inset-top));background:#0007;padding:2px 8px;border-radius:8px}
+#chatlog{position:absolute;left:calc(10px + env(safe-area-inset-left));top:calc(64px + env(safe-area-inset-top));max-width:60%;text-shadow:0 1px 2px #000}
+#toast{position:absolute;left:50%;top:22%;transform:translateX(-50%);background:#000a;padding:6px 14px;border-radius:12px;opacity:0;transition:opacity .25s;white-space:nowrap}
+button{font:inherit;color:#fff;background:#222c;border:1px solid #fff5;border-radius:10px;padding:8px 12px}
+button:active{background:#555c}
+#menu{position:absolute;right:calc(10px + env(safe-area-inset-right));top:calc(10px + env(safe-area-inset-top));display:flex;flex-direction:column;gap:6px}
+#bSprint{position:absolute;left:calc(16px + env(safe-area-inset-left));bottom:calc(86px + env(safe-area-inset-bottom))}
+#bSprint.on{background:#2a8a3acc}
+#bAttack{position:absolute;right:calc(20px + env(safe-area-inset-right));bottom:calc(96px + env(safe-area-inset-bottom));width:84px;height:84px;border-radius:50%;background:#c33a;font-size:15px}
+#bUse{position:absolute;right:calc(112px + env(safe-area-inset-right));bottom:calc(150px + env(safe-area-inset-bottom));width:56px;height:56px;border-radius:50%}
+#bJump{position:absolute;right:calc(24px + env(safe-area-inset-right));bottom:calc(192px + env(safe-area-inset-bottom));width:52px;height:52px;border-radius:50%}
+#hotbar{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(8px + env(safe-area-inset-bottom));display:flex;gap:4px}
+.slot{position:relative;width:48px;height:48px;background:#000a;border:2px solid #fff4;border-radius:8px;font-size:9px;text-align:center;overflow:hidden;pointer-events:auto;touch-action:none}
+.slot b{display:block;padding-top:8px;font-weight:600;line-height:1.1}
+.slot i{position:absolute;right:3px;bottom:1px;font-style:normal;font-size:10px;color:#ffd}
+.slot.sel{border-color:#ffd23a;background:#554a1aaa}
+.drawer{position:absolute;top:0;bottom:0;width:min(86vw,370px);background:#101820ee;padding:12px;overflow:auto;transition:transform .2s;pointer-events:auto}
+#dBag{left:0;transform:translateX(-105%)}#dMap{right:0;transform:translateX(105%)}
+.drawer.open{transform:none}
+.grid{display:grid;grid-template-columns:repeat(5,48px);gap:4px;margin:8px 0}
+.row{display:flex;gap:4px;margin:6px 0}
+#craft button{display:block;width:100%;margin:3px 0;text-align:left;font-size:12px}
+#craft button:disabled{opacity:.4}
+#mapc{width:100%;background:#000;border-radius:8px}
+#panel{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:#101820ee;padding:12px;border-radius:14px;display:none;pointer-events:auto;max-width:94vw}
+#bar{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(64px + env(safe-area-inset-bottom));display:none;gap:5px;flex-wrap:wrap;justify-content:center;max-width:92vw}
+#chatrow{position:absolute;left:8px;right:8px;top:calc(8px + env(safe-area-inset-top));display:none;gap:6px;z-index:9}
+#chatrow input{flex:1;font-size:16px;padding:8px;border-radius:8px;border:1px solid #fff5;background:#000c;color:#fff;-webkit-user-select:text;user-select:text}
+#dead{position:absolute;inset:0;background:#400c;display:none;flex-direction:column;align-items:center;justify-content:center;gap:14px;font-size:22px;pointer-events:auto}
+`;
+document.head.appendChild(styleEl);
+let vpMeta = document.querySelector('meta[name=viewport]');
+if (!vpMeta) {
+  vpMeta = document.createElement('meta');
+  vpMeta.setAttribute('name', 'viewport');
+  document.head.appendChild(vpMeta);
+}
+vpMeta.setAttribute('content', 'width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover');
+for (const ev of ['gesturestart', 'gesturechange', 'contextmenu'] as const) {
+  document.addEventListener(ev, (e) => e.preventDefault());
+}
+document.addEventListener('touchmove', (e) => {
+  if (!(e.target instanceof HTMLElement && e.target.closest('.drawer,#panel'))) e.preventDefault();
+}, { passive: false });
+
+const ui = document.createElement('div');
+ui.id = 'ui';
+ui.innerHTML = `
+<div id="zoneL" class="pb"></div><div id="zoneR" class="pb"></div>
+<div id="joy"><i id="knob"></i></div>
+<div id="cross"></div><div id="hitm"></div><div id="hurt"></div>
+<div id="hpw"><div id="hpf"></div><span id="hpt"></span></div>
+<div id="clock"></div><div id="chatlog"></div><div id="toast"></div>
+<div id="menu"><button class="pb" id="bBag">Рюкзак</button><button class="pb" id="bMap">Карта</button><button class="pb" id="bChat">Чат</button><button class="pb" id="bBuild">Стройка</button></div>
+<button class="pb" id="bSprint">Спринт: выкл</button>
+<button class="pb" id="bAttack">Удар</button><button class="pb" id="bUse">E</button><button class="pb" id="bJump">↑</button>
+<div id="bar"><button class="pb" id="bKind"></button><button class="pb" id="bRot">Поворот</button><button class="pb" id="bLvU">Этаж ▲</button><button class="pb" id="bLvD">Этаж ▼</button><button class="pb" id="bPlace">Поставить</button><button class="pb" id="bUpg">Улучшить</button></div>
+<div id="hotbar"></div>
+<div id="dBag" class="drawer"><h3>Рюкзак</h3><div class="row" id="armorRow"></div><div class="grid" id="bpGrid"></div><button id="bDrop">Выбросить выбранное</button><h3>Крафт</h3><div id="craft"></div></div>
+<div id="dMap" class="drawer"><h3>Карта</h3><canvas id="mapc" width="320" height="320"></canvas></div>
+<div id="panel"><h3 id="pTitle"></h3><div class="grid" id="pGrid"></div><div id="pInfo"></div><button id="pFur">Вкл/Выкл</button> <button id="pClose">Закрыть</button></div>
+<div id="chatrow"><input id="chatIn" maxlength="120" placeholder="Сообщение или /команда"><button id="chatSend">→</button></div>
+<div id="dead"><div>Вы погибли</div><button id="bResp">Возродиться</button></div>`;
+document.body.appendChild(ui);
+const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
+
+let toastT = 0;
+function toast(t: string): void {
+  const el = $('toast');
+  el.textContent = t;
+  el.style.opacity = '1';
+  toastT = 2.2;
+}
+function toastResult(r: unknown): void {
+  if (r && typeof r === 'object') {
+    const o = r as { msg?: string; error?: string; message?: string };
+    const t = o.msg ?? o.error ?? o.message;
+    if (t) toast(t);
+  }
+}
+function hitMarker(): void {
+  hitT = 0.15;
 }
 
-btnBuild.addEventListener('click', () => {
-  bs.on = !bs.on;
-  refreshBuildUi();
-});
-bKind.addEventListener('click', () => {
-  const i = BUILD_KINDS.indexOf(bs.kind);
-  bs.kind = BUILD_KINDS[(i + 1) % BUILD_KINDS.length]!;
-  refreshBuildUi();
-});
-bRot.addEventListener('click', () => {
-  bs.rot = (bs.rot + 1) & 3;
-  refreshBuildUi();
-});
-bLvl.addEventListener('click', () => {
-  bs.level = (bs.level + 1) % (MAX_LEVEL + 1);
-  refreshBuildUi();
-});
-bPlace.addEventListener('click', () => {
+// Слоты
+let uiSel: SlotRef | null = null;
+let bagOpen = false;
+let mapOpen = false;
+let panelState: { area: 'tc' | 'storage' | 'furnace' | 'bag'; id: number } | null = null;
+
+function refStack(ref: SlotRef): ItemStack | null {
+  const inv = player.inventory;
+  if (ref.area === 'hotbar') return inv.hotbar[ref.index] ?? null;
+  if (ref.area === 'backpack') return inv.backpack[ref.index] ?? null;
+  if (ref.area === 'armor') {
+    const id = inv.armor[ref.index === 0 ? 'head' : 'body'];
+    return id ? { id, count: 1 } : null;
+  }
+  return containerContents(world, ref.area, ref.containerId)?.[ref.index] ?? null;
+}
+function sameRef(a: SlotRef | null, b: SlotRef): boolean {
+  return !!a && a.area === b.area && a.index === b.index && a.containerId === b.containerId;
+}
+function mkSlot(ref: SlotRef): HTMLDivElement {
+  const el = document.createElement('div');
+  el.className = 'slot';
+  el.innerHTML = '<b></b><i></i>';
+  el.addEventListener('click', () => onSlotTap(ref));
+  (el as unknown as { _ref: SlotRef })._ref = ref;
+  return el;
+}
+function paintSlot(el: HTMLElement, ref: SlotRef): void {
+  const s = refStack(ref);
+  (el.firstElementChild as HTMLElement).textContent = s ? nameRu(s.id) : '';
+  (el.lastElementChild as HTMLElement).textContent = s && s.count > 1 ? `x${s.count}` : '';
+  const sel = ref.area === 'hotbar' && !bagOpen ? player.inventory.selected === ref.index : sameRef(uiSel, ref);
+  el.classList.toggle('sel', sel);
+}
+function invTargetFor(s: ItemStack): SlotRef | null {
+  const inv = player.inventory;
+  for (const area of ['hotbar', 'backpack'] as const) {
+    const arr = inv[area];
+    for (let i = 0; i < arr.length; i++) if (canMerge(arr[i], s)) return { area, index: i };
+  }
+  for (const area of ['hotbar', 'backpack'] as const) {
+    const arr = inv[area];
+    for (let i = 0; i < arr.length; i++) if (!arr[i]) return { area, index: i };
+  }
+  return null;
+}
+function containerTargetFor(s: ItemStack): SlotRef | null {
+  if (!panelState) return null;
+  const { area, id } = panelState;
+  if (area === 'furnace') return { area, index: s.id === FURNACE.FUEL_ITEM ? 1 : 0, containerId: id };
+  const arr = containerContents(world, area, id);
+  if (!arr) return null;
+  for (let i = 0; i < arr.length; i++) if (canMerge(arr[i], s)) return { area, index: i, containerId: id };
+  for (let i = 0; i < arr.length; i++) if (!arr[i]) return { area, index: i, containerId: id };
+  return area === 'bag' ? { area, index: arr.length, containerId: id } : null;
+}
+function onSlotTap(ref: SlotRef): void {
   if (!player.alive) return;
-  const c = buildCell();
-  const res = (placePiece as any)(W, player, bs.kind, c.gx, c.gz, bs.level, bs.rot, env);
-  buildReport(res, 'Построено');
-  syncStructures();
-});
-bUp.addEventListener('click', () => {
-  if (!player.alive) return;
-  const c = buildCell();
-  const cell = (world.pieces as any[]).filter(
-    (p) => p.gx === c.gx && p.gz === c.gz && (p.level | 0) === bs.level,
-  );
-  const target = cell.find((p) => p.kind === bs.kind && (p.rot & 3) === bs.rot) ?? cell.find((p) => p.kind === bs.kind) ?? cell[0];
-  if (!target) {
-    toast('Здесь нет постройки');
+  if (panelState) {
+    const s = refStack(ref);
+    if (!s) return;
+    const inContainer = ref.area !== 'hotbar' && ref.area !== 'backpack' && ref.area !== 'armor';
+    const to = inContainer || ref.area === 'armor' ? invTargetFor(s) : containerTargetFor(s);
+    if (to) toastResult(moveItem(world, player, ref, to));
     return;
   }
-  const order = GRADE_ORDER as unknown as string[];
-  const nextGrade = order[order.indexOf(target.grade) + 1];
-  if (!nextGrade) {
+  if (bagOpen || ref.area === 'armor') {
+    if (!uiSel) {
+      if (refStack(ref)) uiSel = ref;
+    } else {
+      if (!sameRef(uiSel, ref)) toastResult(moveItem(world, player, uiSel, ref));
+      uiSel = null;
+    }
+  } else if (ref.area === 'hotbar') {
+    selectSlot(player.inventory, ref.index);
+  }
+}
+
+const hotbarEls: HTMLDivElement[] = [];
+for (let i = 0; i < player.inventory.hotbar.length; i++) {
+  const el = mkSlot({ area: 'hotbar', index: i });
+  hotbarEls.push(el);
+  $('hotbar').appendChild(el);
+}
+const backpackEls: HTMLDivElement[] = [];
+for (let i = 0; i < player.inventory.backpack.length; i++) {
+  const el = mkSlot({ area: 'backpack', index: i });
+  backpackEls.push(el);
+  $('bpGrid').appendChild(el);
+}
+const armorEls: HTMLDivElement[] = [];
+for (let i = 0; i < 2; i++) {
+  const el = mkSlot({ area: 'armor', index: i });
+  armorEls.push(el);
+  const w = document.createElement('div');
+  w.innerHTML = `<div style="font-size:11px">${i === 0 ? 'Шлем (head)' : 'Нагрудник (body)'}</div>`;
+  w.appendChild(el);
+  $('armorRow').appendChild(w);
+}
+let panelEls: HTMLDivElement[] = [];
+
+function setHtml(el: HTMLElement, html: string): void {
+  if (el.dataset.h !== html) {
+    el.dataset.h = html;
+    el.innerHTML = html;
+  }
+}
+const costText = (c: Cost): string =>
+  (Object.keys(c) as ItemId[]).map((k) => `${nameRu(k)} ${c[k]}`).join(', ');
+function updateCraft(): void {
+  let h = '';
+  for (const r of CRAFT_RECIPES) {
+    h += `<button data-c="${r.result}" ${hasCost(player.inventory, r.cost) ? '' : 'disabled'}>${nameRu(r.result)}${r.resultCount > 1 ? ' x' + r.resultCount : ''} — ${costText(r.cost)}</button>`;
+  }
+  for (const r of LEARN_RECIPES) {
+    if (player.learned?.includes(r.item)) {
+      h += `<button data-c="${r.item}" ${hasCost(player.inventory, r.craftCost) ? '' : 'disabled'}>${nameRu(r.item)} — ${costText(r.craftCost)}</button>`;
+    } else {
+      h += `<button data-l="${r.item}" ${countItem(player.inventory, 'scrap') >= r.scrapCost ? '' : 'disabled'}>Изучить: ${nameRu(r.item)} (${r.scrapCost} лома)</button>`;
+    }
+  }
+  setHtml($('craft'), h);
+}
+$('craft').addEventListener('click', (e) => {
+  const b = (e.target as HTMLElement).closest('button');
+  if (!b) return;
+  if (b.dataset.c) toastResult(craftItem(world, player, b.dataset.c as ItemId));
+  else if (b.dataset.l) toastResult(learnItem(player, b.dataset.l as ItemId));
+});
+$('bDrop').addEventListener('click', () => {
+  const ref = uiSel ?? { area: 'hotbar' as const, index: player.inventory.selected };
+  toastResult(dropFromSlot(world, player, ref));
+  uiSel = null;
+});
+
+// Панель контейнера
+function openPanel(area: 'tc' | 'storage' | 'furnace' | 'bag', id: number): void {
+  panelState = { area, id };
+  const n = area === 'furnace' ? 3 : (containerContents(world, area, id)?.length ?? 0) + (area === 'bag' ? 1 : 0);
+  const grid = $('pGrid');
+  grid.innerHTML = '';
+  panelEls = [];
+  for (let i = 0; i < n; i++) {
+    const el = mkSlot({ area, index: i, containerId: id });
+    panelEls.push(el);
+    grid.appendChild(el);
+  }
+  $('pTitle').textContent = area === 'tc' ? 'Шкаф' : area === 'storage' ? 'Ящик' : area === 'furnace' ? 'Печь (вход / топливо / выход)' : 'Мешок';
+  $('pFur').style.display = area === 'furnace' ? 'inline-block' : 'none';
+  $('panel').style.display = 'block';
+  setBag(true);
+}
+function closePanel(): void {
+  panelState = null;
+  $('panel').style.display = 'none';
+}
+$('pClose').addEventListener('click', closePanel);
+$('pFur').addEventListener('click', () => {
+  if (!panelState) return;
+  const f = world.furnaces.find((x) => x.id === panelState!.id);
+  if (f) f.on = !f.on;
+});
+function updatePanel(): void {
+  if (!panelState) return;
+  const { area, id } = panelState;
+  const pos = area === 'tc' ? world.tcs.find((t) => t.id === id)?.pos
+    : area === 'storage' ? world.storages.find((t) => t.id === id)?.pos
+    : area === 'furnace' ? world.furnaces.find((t) => t.id === id)?.pos
+    : world.bags.find((t) => t.id === id)?.pos;
+  if (!pos || Math.hypot(pos.x - player.pos.x, pos.z - player.pos.z) > 10) {
+    closePanel();
+    return;
+  }
+  if (area === 'bag') {
+    const n = (containerContents(world, 'bag', id)?.length ?? 0) + 1;
+    if (n !== panelEls.length) openPanel(area, id);
+  }
+  panelEls.forEach((el) => paintSlot(el, (el as unknown as { _ref: SlotRef })._ref));
+  if (area === 'furnace') {
+    const f = world.furnaces.find((x) => x.id === id);
+    if (f) $('pInfo').textContent = `${f.on ? 'Горит' : 'Выключена'} · топливо ${f.burnLeft.toFixed(0)} · ${(f.progress).toFixed(1)} с`;
+  }
+}
+
+function setBag(v: boolean): void {
+  bagOpen = v;
+  $('dBag').classList.toggle('open', v);
+  if (!v) {
+    uiSel = null;
+    closePanel();
+  }
+}
+function setMap(v: boolean): void {
+  mapOpen = v;
+  $('dMap').classList.toggle('open', v);
+}
+$('bBag').addEventListener('click', () => setBag(!bagOpen));
+$('bMap').addEventListener('click', () => setMap(!mapOpen));
+
+// Карта
+const mapBase = document.createElement('canvas');
+mapBase.width = 256;
+mapBase.height = 256;
+(() => {
+  const c = mapBase.getContext('2d')!;
+  const img = c.createImageData(256, 256);
+  for (let j = 0; j < 256; j++) {
+    for (let i = 0; i < 256; i++) {
+      const x = (i / 256) * WORLD.SIZE - MAP_HALF;
+      const z = (j / 256) * WORLD.SIZE - MAP_HALF;
+      const h = getHeight(x, z);
+      let r = 42, g = 111, b = 181;
+      if (h > WATER_LEVEL) {
+        if (h < BEACH_MAX) [r, g, b] = [242, 227, 160];
+        else {
+          const k = clamp(h / 60, 0, 1);
+          [r, g, b] = [70 + k * 70, 130 - k * 30, 60 + k * 40];
+        }
+      }
+      const o = (j * 256 + i) * 4;
+      img.data[o] = r;
+      img.data[o + 1] = g;
+      img.data[o + 2] = b;
+      img.data[o + 3] = 255;
+    }
+  }
+  c.putImageData(img, 0, 0);
+})();
+function drawMap(): void {
+  const cv = $<HTMLCanvasElement>('mapc');
+  const c = cv.getContext('2d')!;
+  const W = cv.width;
+  const S = W / WORLD.SIZE;
+  const mx = (x: number): number => (x + MAP_HALF) * S;
+  c.drawImage(mapBase, 0, 0, W, W);
+  c.strokeStyle = '#c68642';
+  c.lineWidth = 2;
+  for (const r of world.roads) {
+    c.beginPath();
+    c.moveTo(mx(r.a.x), mx(r.a.z));
+    c.lineTo(mx(r.b.x), mx(r.b.z));
+    c.stroke();
+  }
+  c.fillStyle = '#fff';
+  c.font = '11px sans-serif';
+  for (const p of world.pois) {
+    c.fillRect(mx(p.pos.x) - 3, mx(p.pos.z) - 3, 6, 6);
+    c.fillText(p.name, mx(p.pos.x) + 5, mx(p.pos.z) - 4);
+  }
+  c.save();
+  c.translate(mx(player.pos.x), mx(player.pos.z));
+  c.rotate(Math.atan2(-Math.cos(player.yaw), -Math.sin(player.yaw)));
+  c.fillStyle = '#f33';
+  c.beginPath();
+  c.moveTo(9, 0);
+  c.lineTo(-6, -5);
+  c.lineTo(-6, 5);
+  c.fill();
+  c.restore();
+}
+
+// Чат и команды
+const chatMsgs: ChatMessage[] = [];
+let chatShowT = 0;
+let chatOpen = false;
+function setChat(v: boolean): void {
+  chatOpen = v;
+  $('chatrow').style.display = v ? 'flex' : 'none';
+  if (v) $<HTMLInputElement>('chatIn').focus();
+  else $<HTMLInputElement>('chatIn').blur();
+}
+$('bChat').addEventListener('click', () => setChat(!chatOpen));
+
+function findNamed(name: string): BotEntity | null {
+  const n = name.toLowerCase();
+  return world.bots.find((b) => b.name.toLowerCase() === n) ?? null;
+}
+function runCommand(line: string): string {
+  const [c0, ...args] = line.trim().slice(1).split(/\s+/);
+  const cmd = (c0 ?? '').toLowerCase();
+  if (cmd === 'admin') {
+    if ((ADMIN_KEYS as readonly string[]).includes(args[0] ?? '')) {
+      player.isAdmin = true;
+      return 'Права администратора выданы';
+    }
+    return 'Неверный ключ';
+  }
+  if (!player.isAdmin) return 'Нужны права: /admin <ключ>';
+  switch (cmd) {
+    case 'tp': {
+      const nums = args.map(Number);
+      if (args.length >= 2 && nums.every((v) => Number.isFinite(v))) {
+        const x = nums[0]!;
+        const z = nums.length >= 3 ? nums[2]! : nums[1]!;
+        player.pos.x = clamp(x, -MAP_HALF + 2, MAP_HALF - 2);
+        player.pos.z = clamp(z, -MAP_HALF + 2, MAP_HALF - 2);
+        player.pos.y = nums.length >= 3 ? nums[1]! : groundAt(player.pos.x, player.pos.z, 1e9) + 0.1;
+        ctl.vy = 0;
+        return 'Телепорт';
+      }
+      const b = findNamed(args.join(' '));
+      if (!b) return 'Цель не найдена. /tp x z | /tp x y z | /tp <имя>';
+      player.pos = { x: b.pos.x + 1.5, y: b.pos.y + 0.1, z: b.pos.z };
+      ctl.vy = 0;
+      return `Телепорт к ${b.name}`;
+    }
+    case 'tphere': {
+      const b = findNamed(args.join(' '));
+      if (!b) return 'Цель не найдена';
+      b.pos = { x: player.pos.x + 1.5, y: player.pos.y, z: player.pos.z };
+      return `${b.name} телепортирован к вам`;
+    }
+    case 'give': {
+      const q = (args[0] ?? '').toLowerCase();
+      const ids = Object.keys(STACK_SIZE) as ItemId[];
+      const id = ids.find((i) => i === q) ?? ids.find((i) => nameRu(i).toLowerCase() === q);
+      if (!id) return 'Предмет не найден';
+      const n = Math.max(1, Math.floor(Number(args[1] ?? 1)) || 1);
+      return giveItem(world, player, id, n).msg ?? 'Готово';
+    }
+    case 'fly':
+      ctl.fly = !ctl.fly;
+      ctl.vy = 0;
+      return ctl.fly ? 'Полёт включён' : 'Полёт выключен';
+    default:
+      return 'Неизвестная команда';
+  }
+}
+function sendChat(): void {
+  const inp = $<HTMLInputElement>('chatIn');
+  const text = inp.value.trim();
+  inp.value = '';
+  if (!text) {
+    setChat(false);
+    return;
+  }
+  if (isCommandLine(text)) {
+    toast(runCommand(text));
+  } else {
+    chatMsgs.push({ id: world.nextId++, from: player.name, text, time: world.time });
+    if (chatMsgs.length > 50) chatMsgs.shift();
+    chatShowT = 10;
+  }
+  setChat(false);
+}
+$('chatSend').addEventListener('click', sendChat);
+$('chatIn').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') sendChat();
+  e.stopPropagation();
+});
+$('chatIn').addEventListener('keyup', (e) => e.stopPropagation());
+
+// ───────────── Ввод ─────────────
+let joyId = -1;
+let joyOx = 0;
+let joyOy = 0;
+const zoneL = $('zoneL');
+zoneL.addEventListener('pointerdown', (e) => {
+  if (joyId !== -1) return;
+  joyId = e.pointerId;
+  zoneL.setPointerCapture(e.pointerId);
+  joyOx = e.clientX;
+  joyOy = e.clientY;
+  const j = $('joy');
+  j.style.display = 'block';
+  j.style.left = `${joyOx}px`;
+  j.style.top = `${joyOy}px`;
+});
+zoneL.addEventListener('pointermove', (e) => {
+  if (e.pointerId !== joyId) return;
+  const max = 56;
+  let dx = e.clientX - joyOx;
+  let dy = e.clientY - joyOy;
+  const l = Math.hypot(dx, dy);
+  if (l > max) {
+    dx = (dx / l) * max;
+    dy = (dy / l) * max;
+  }
+  ctl.joy.x = dx / max;
+  ctl.joy.y = -dy / max;
+  const k = $('knob');
+  k.style.transform = `translate(${dx}px,${dy}px)`;
+});
+const joyEnd = (e: PointerEvent): void => {
+  if (e.pointerId !== joyId) return;
+  joyId = -1;
+  ctl.joy.x = 0;
+  ctl.joy.y = 0;
+  $('joy').style.display = 'none';
+  $('knob').style.transform = '';
+};
+zoneL.addEventListener('pointerup', joyEnd);
+zoneL.addEventListener('pointercancel', joyEnd);
+
+let lookId = -1;
+let lookX = 0;
+let lookY = 0;
+let lookMoved = 0;
+const zoneR = $('zoneR');
+zoneR.addEventListener('pointerdown', (e) => {
+  if (lookId !== -1) return;
+  lookId = e.pointerId;
+  zoneR.setPointerCapture(e.pointerId);
+  lookX = e.clientX;
+  lookY = e.clientY;
+  lookMoved = 0;
+});
+zoneR.addEventListener('pointermove', (e) => {
+  if (e.pointerId !== lookId) return;
+  const dx = e.clientX - lookX;
+  const dy = e.clientY - lookY;
+  lookX = e.clientX;
+  lookY = e.clientY;
+  lookMoved += Math.abs(dx) + Math.abs(dy);
+  player.yaw -= dx * 0.0045;
+  player.pitch = clamp(player.pitch - dy * 0.0045, -1.5, 1.5);
+});
+const lookEnd = (e: PointerEvent): void => {
+  if (e.pointerId !== lookId) return;
+  lookId = -1;
+  if (e.pointerType === 'mouse' && lookMoved < 4 && e.type === 'pointerup') doAttack();
+};
+zoneR.addEventListener('pointerup', lookEnd);
+zoneR.addEventListener('pointercancel', lookEnd);
+
+let atkPtr = -1;
+const bAtk = $('bAttack');
+bAtk.addEventListener('pointerdown', (e) => {
+  if (atkPtr !== -1) return;
+  atkPtr = e.pointerId;
+  bAtk.setPointerCapture(e.pointerId);
+  ctl.attackHeld = true;
+  doAttack();
+});
+const atkEnd = (e: PointerEvent): void => {
+  if (e.pointerId !== atkPtr) return;
+  atkPtr = -1;
+  ctl.attackHeld = false;
+};
+bAtk.addEventListener('pointerup', atkEnd);
+bAtk.addEventListener('pointercancel', atkEnd);
+$('bUse').addEventListener('pointerdown', () => interact());
+$('bJump').addEventListener('pointerdown', () => {
+  ctl.jump = true;
+});
+$('bSprint').addEventListener('click', () => {
+  ctl.sprint = !ctl.sprint;
+  $('bSprint').classList.toggle('on', ctl.sprint);
+  $('bSprint').textContent = `Спринт: ${ctl.sprint ? 'вкл' : 'выкл'}`;
+});
+$('bResp').addEventListener('click', respawn);
+
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'Enter') {
+    setChat(true);
+    e.preventDefault();
+    return;
+  }
+  ctl.keys.add(e.code);
+  if (e.code === 'Space') ctl.jump = true;
+  if (e.code === 'KeyE') interact();
+  if (e.code === 'KeyI' || e.code === 'Tab') {
+    setBag(!bagOpen);
+    e.preventDefault();
+  }
+  if (e.code === 'KeyM') setMap(!mapOpen);
+  if (e.code === 'KeyB') setBuild(!bs.on);
+  if (e.code === 'KeyF') doAttack();
+  if (e.code.startsWith('Digit')) {
+    const n = Number(e.code.slice(5)) - 1;
+    if (n >= 0 && n < 6) selectSlot(player.inventory, n);
+  }
+});
+window.addEventListener('keyup', (e) => ctl.keys.delete(e.code));
+
+// ───────────── Движение ─────────────
+function movePlayer(dt: number): void {
+  const p = player.pos;
+  const k = ctl.keys;
+  let jx = ctl.joy.x;
+  let jy = ctl.joy.y;
+  if (!chatOpen) {
+    if (k.has('KeyW') || k.has('ArrowUp')) jy += 1;
+    if (k.has('KeyS') || k.has('ArrowDown')) jy -= 1;
+    if (k.has('KeyD') || k.has('ArrowRight')) jx += 1;
+    if (k.has('KeyA') || k.has('ArrowLeft')) jx -= 1;
+  }
+  const sprint = ctl.sprint || k.has('ShiftLeft') || k.has('ShiftRight');
+  const speed = sprint ? PLAYER.SPRINT_SPEED : PLAYER.WALK_SPEED;
+  const sy = Math.sin(player.yaw);
+  const cy = Math.cos(player.yaw);
+  const sp = Math.sin(player.pitch);
+  const cp = ctl.fly ? Math.cos(player.pitch) : 1;
+  let vx = -sy * cp * jy + cy * jx;
+  let vz = -cy * cp * jy - sy * jx;
+  let vyy = ctl.fly ? sp * jy : 0;
+  if (ctl.fly) vyy += (k.has('Space') ? 1 : 0) - (k.has('KeyQ') ? 1 : 0);
+  let len = Math.hypot(vx, vyy, vz);
+  if (len > 1) {
+    vx /= len;
+    vyy /= len;
+    vz /= len;
+    len = 1;
+  }
+  const dist = len * speed * dt;
+  const stepUp = ctl.fly ? 0.05 : STEP_UP;
+  if (dist > 1e-5) {
+    const steps = Math.max(1, Math.ceil(dist / MAX_SUBSTEP));
+    const sd = dist / steps / len;
+    for (let i = 0; i < steps; i++) {
+      const nx = p.x + vx * sd;
+      if (!blocked(nx, p.z, p.y, stepUp, ctl.fly)) p.x = nx;
+      const nz = p.z + vz * sd;
+      if (!blocked(p.x, nz, p.y, stepUp, ctl.fly)) p.z = nz;
+      if (ctl.fly) {
+        const ny = Math.max(p.y + vyy * sd, getHeight(p.x, p.z));
+        if (!blocked(p.x, p.z, ny, 0.05, true)) p.y = ny;
+      } else {
+        const g = groundAt(p.x, p.z, p.y);
+        if (p.y < g && g <= p.y + STEP_UP) p.y = g;
+      }
+    }
+  }
+  if (ctl.fly) {
+    ctl.vy = 0;
+    ctl.jump = false;
+    return;
+  }
+  const g = groundAt(p.x, p.z, p.y);
+  if (ctl.jump && p.y - g < 0.1 && ctl.vy <= 0) ctl.vy = 7.5;
+  ctl.jump = false;
+  if (ctl.vy > 0 || p.y - g > 0.4) {
+    ctl.vy -= 22 * dt;
+    let ny = p.y + ctl.vy * dt;
+    if (ctl.vy > 0 && blocked(p.x, p.z, ny, 0.05, false)) {
+      ctl.vy = 0;
+      ny = p.y;
+    }
+    if (ny <= g) {
+      ny = g;
+      ctl.vy = 0;
+    }
+    p.y = ny;
+  } else {
+    p.y = g;
+    ctl.vy = 0;
+  }
+}
+
+// ───────────── Бой ─────────────
+const eyePos = (): THREE.Vector3 => new THREE.Vector3(player.pos.x, player.pos.y + EYE, player.pos.z);
+const lookDir = (): THREE.Vector3 => {
+  const cp = Math.cos(player.pitch);
+  return new THREE.Vector3(-Math.sin(player.yaw) * cp, Math.sin(player.pitch), -Math.cos(player.yaw) * cp);
+};
+
+function raySphere(o: THREE.Vector3, d: THREE.Vector3, cx: number, cy: number, cz: number, r: number): number | null {
+  const ox = o.x - cx;
+  const oy = o.y - cy;
+  const oz = o.z - cz;
+  const b = ox * d.x + oy * d.y + oz * d.z;
+  const c = ox * ox + oy * oy + oz * oz - r * r;
+  const disc = b * b - c;
+  if (disc < 0) return null;
+  const s = Math.sqrt(disc);
+  const t = -b - s;
+  if (t >= 0) return t;
+  return -b + s >= 0 ? 0 : null;
+}
+const minT = (a: number | null, b: number | null): number | null =>
+  a === null ? b : b === null ? a : Math.min(a, b);
+
+type Hit =
+  | { t: number; kind: 'bot'; ref: BotEntity; head: boolean }
+  | { t: number; kind: 'boar'; ref: BoarEntity; head: boolean }
+  | { t: number; kind: 'node'; ref: ResourceNode; head: false }
+  | { t: number; kind: 'barrel'; ref: Barrel; head: false }
+  | { t: number; kind: 'crate'; ref: Crate; head: false }
+  | { t: number; kind: 'carcass'; ref: Carcass; head: false };
+
+function traceTargets(o: THREE.Vector3, d: THREE.Vector3, maxD: number, melee: boolean): Hit | null {
+  const hits: Hit[] = [];
+  const near = (x: number, z: number): boolean => Math.abs(x - o.x) < maxD + 2 && Math.abs(z - o.z) < maxD + 2;
+  const ok = (t: number | null): t is number => t !== null && t <= maxD;
+  for (const b of world.bots) {
+    if (!b.alive || !near(b.pos.x, b.pos.z)) continue;
+    const th = raySphere(o, d, b.pos.x, b.pos.y + 1.65, b.pos.z, 0.28);
+    const tb = minT(raySphere(o, d, b.pos.x, b.pos.y + 1.1, b.pos.z, 0.48), raySphere(o, d, b.pos.x, b.pos.y + 0.5, b.pos.z, 0.45));
+    if (ok(th) && (tb === null || th <= tb)) hits.push({ t: th, kind: 'bot', ref: b, head: true });
+    else if (ok(tb)) hits.push({ t: tb, kind: 'bot', ref: b, head: false });
+  }
+  for (const b of world.boars) {
+    if (!b.alive || !near(b.pos.x, b.pos.z)) continue;
+    const t = raySphere(o, d, b.pos.x, b.pos.y + 0.65, b.pos.z, 0.75);
+    if (ok(t)) hits.push({ t, kind: 'boar', ref: b, head: false });
+  }
+  for (const b of world.barrels) {
+    if (!b.alive || !near(b.pos.x, b.pos.z)) continue;
+    const t = raySphere(o, d, b.pos.x, b.pos.y + 0.5, b.pos.z, 0.55);
+    if (ok(t)) hits.push({ t, kind: 'barrel', ref: b, head: false });
+  }
+  if (melee) {
+    for (const n of nodesNear(o.x, o.z, maxD + 2)) {
+      if (!n.alive) continue;
+      const y = getHeight(n.pos.x, n.pos.z);
+      const sc = NODE_SIZE_SCALE[n.kind];
+      let t: number | null = null;
+      if (n.kind === 'tree') for (const h of [0.8, 1.8, 2.8]) t = minT(t, raySphere(o, d, n.pos.x, y + h, n.pos.z, 0.8));
+      else t = raySphere(o, d, n.pos.x, y + 0.7 * Math.max(sc, 0.5), n.pos.z, n.kind === 'cloth' ? 0.7 : 1.3);
+      if (ok(t)) hits.push({ t, kind: 'node', ref: n, head: false });
+    }
+    for (const c of world.crates) {
+      if (c.opened || !near(c.pos.x, c.pos.z)) continue;
+      const t = raySphere(o, d, c.pos.x, c.pos.y + 0.4, c.pos.z, 0.75);
+      if (ok(t)) hits.push({ t, kind: 'crate', ref: c, head: false });
+    }
+    for (const c of world.carcasses) {
+      if (!near(c.pos.x, c.pos.z)) continue;
+      const t = raySphere(o, d, c.pos.x, c.pos.y + 0.4, c.pos.z, 0.85);
+      if (ok(t)) hits.push({ t, kind: 'carcass', ref: c, head: false });
+    }
+  }
+  if (hits.length === 0) return null;
+  let best = hits[0]!;
+  for (const h of hits) if (h.t < best.t) best = h;
+  const solid = raycastSolid(o, d, Math.min(best.t, maxD));
+  if (solid !== null && solid < best.t - 0.05) return null;
+  return best;
+}
+
+function hurt(kind: 'bot' | 'boar', ent: BotEntity | BoarEntity, amount: number, zone: 'head' | 'body', weapon: WeaponId): void {
+  if (kind === 'bot' && (inSafeZone(world, ent.pos.x, ent.pos.z) || inSafeZone(world, player.pos.x, player.pos.z))) {
+    toast('Безопасная зона');
+    return;
+  }
+  const was = ent.alive;
+  damageEntity(world, { kind, id: ent.id, amount, source: { kind: 'player', id: player.id }, zone, weapon });
+  hitMarker();
+  if (was && !ent.alive && kind === 'bot') player.hp = Math.min(PLAYER.MAX_HP, player.hp + PLAYER.KILL_HEAL);
+}
+function gunDamage(w: 'ak' | 'rifle', kind: 'bot' | 'boar', ent: BotEntity | BoarEntity, head: boolean): number {
+  const tier = kind === 'bot' ? armorTierForZone((ent as BotEntity).armor, head ? 'head' : 'body') : 'none';
+  return GUN_DAMAGE[w][tier][head ? 0 : 1];
+}
+function hurtBarrel(b: Barrel, dmg: number): void {
+  b.hp -= dmg;
+  hitMarker();
+  if (b.hp <= 0 && b.alive) {
+    b.alive = false;
+    addItemOrDrop(world, player.inventory, player.pos, 'scrap', b.scrap);
+    toast(`+${b.scrap} ${nameRu('scrap')}`);
+    barrelRespawn.set(b.id, 120);
+  }
+}
+function openCrate(c: Crate): void {
+  if (c.opened) return;
+  c.opened = true;
+  for (const s of c.items) addItemOrDrop(world, player.inventory, player.pos, s.id, s.count, s.hp);
+  toast('Ящик открыт');
+}
+
+const MELEE_DMG: Partial<Record<ItemId, number>> = {
+  cobblestone: 10, stone_axe: 18, iron_axe: 25, stone_pickaxe: 14, iron_pickaxe: 20, mallet: 15,
+};
+const isGatherTool = (id: ItemId | undefined): id is GatherToolId => !!id && id in GATHER_COOLDOWN;
+
+function shoot(w: 'revolver' | 'ak' | 'rifle'): void {
+  const o = eyePos();
+  const d = lookDir();
+  const hit = traceTargets(o, d, 150, false);
+  addTracer(o, d, hit ? hit.t : (raycastSolid(o, d, 150) ?? 150));
+  swing = 0.4;
+  if (!hit) return;
+  if (hit.kind === 'bot' || hit.kind === 'boar') {
+    const dmg = w === 'revolver' ? REVOLVER_DAMAGE : gunDamage(w, hit.kind, hit.ref, hit.head);
+    hurt(hit.kind, hit.ref, dmg, hit.head ? 'head' : 'body', w);
+  } else if (hit.kind === 'barrel') hurtBarrel(hit.ref, 25);
+}
+
+function spawnProj(kind: 'arrow' | 'rocket', speed: number): void {
+  const o = eyePos();
+  const d = lookDir();
+  const pr: Projectile = {
+    id: world.nextId++,
+    kind,
+    pos: { x: o.x + d.x * 0.8, y: o.y + d.y * 0.8, z: o.z + d.z * 0.8 },
+    vel: { x: d.x * speed, y: d.y * speed, z: d.z * speed },
+    ownerId: player.id,
+    ttl: 8,
+  };
+  world.projectiles.push(pr);
+}
+
+function meleeOrGather(id: ItemId | undefined): void {
+  const hit = traceTargets(eyePos(), lookDir(), 3.4, true);
+  const tool: GatherToolId = isGatherTool(id) ? id : 'hand';
+  swing = 0.7;
+  atkCd = 0.55;
+  if (!hit) return;
+  switch (hit.kind) {
+    case 'node': {
+      atkCd = GATHER_COOLDOWN[tool];
+      const res = harvestNode(hit.ref, tool);
+      if (!res) {
+        toast('Нужен другой инструмент');
+        return;
+      }
+      addItemOrDrop(world, player.inventory, player.pos, res.item, res.amount);
+      toast(`+${res.amount} ${nameRu(res.item)}`);
+      hitMarker();
+      if (res.depleted) {
+        hit.ref.alive = false;
+        nodeRespawn.set(hit.ref.id, hit.ref.respawnIn ?? 120);
+      }
+      break;
+    }
+    case 'bot':
+    case 'boar':
+      hurt(hit.kind, hit.ref, (id && MELEE_DMG[id]) || 8, 'body', 'melee');
+      break;
+    case 'barrel':
+      hurtBarrel(hit.ref, (id && MELEE_DMG[id]) || 8);
+      break;
+    case 'crate':
+      openCrate(hit.ref);
+      break;
+    case 'carcass':
+      toastResult(harvestCarcass(world, player, hit.ref.id));
+      break;
+  }
+}
+
+function aheadCell(): { gx: number; gz: number; cx: number; cz: number } {
+  const ax = player.pos.x - Math.sin(player.yaw) * 4;
+  const az = player.pos.z - Math.cos(player.yaw) * 4;
+  const gx = Math.floor(ax / G);
+  const gz = Math.floor(az / G);
+  return { gx, gz, cx: gx * G + G / 2, cz: gz * G + G / 2 };
+}
+function placeDeployable(id: 'tc' | 'furnace' | 'storage_box'): void {
+  const c = aheadCell();
+  const pos: Vec3 = { x: c.cx, y: groundAt(c.cx, c.cz, player.pos.y + 1), z: c.cz };
+  if (!removeItem(player.inventory, id, 1)) return;
+  const nid = world.nextId++;
+  if (id === 'tc') world.tcs.push(createTc(nid, player.id, pos, c.gx, c.gz, 0));
+  else if (id === 'furnace') world.furnaces.push(createFurnace(nid, player.id, pos, c.gx, c.gz, 0));
+  else world.storages.push(createStorageBox(nid, player.id, pos, c.gx, c.gz, 0));
+  toast(`Поставлено: ${nameRu(id)}`);
+}
+function placeDoor(id: 'door_wood' | 'door_iron' | 'door_mvk'): void {
+  const tier: DoorGrade = id === 'door_wood' ? 'wood' : id === 'door_iron' ? 'iron' : 'mvk';
+  let best: { id: number; d: number; grade: BuildGrade } | null = null;
+  for (const p of world.pieces) {
+    if (p.kind !== 'doorway' || world.doors.some((d) => d.pieceId === p.id)) continue;
+    const d = Math.hypot(p.gx * G + G / 2 - player.pos.x, p.gz * G + G / 2 - player.pos.z);
+    if (d < 5 && (!best || d < best.d)) best = { id: p.id, d, grade: p.grade };
+  }
+  if (!best) {
+    toast('Рядом нет проёма');
+    return;
+  }
+  if (!removeItem(player.inventory, id, 1)) return;
+  world.doors.push({
+    id: world.nextId++, pieceId: best.id, tier, grade: tier, hp: DOOR_HP[tier], maxHp: DOOR_HP[tier],
+    open: false, locked: false, ownerId: player.id,
+  });
+  toast('Дверь установлена');
+}
+
+function doAttack(): void {
+  if (!player.alive || atkCd > 0 || bagOpen || chatOpen) return;
+  const inv = player.inventory;
+  const sel = getSelectedStack(inv);
+  const id = sel?.id;
+  switch (id) {
+    case 'revolver':
+    case 'ak':
+    case 'rifle':
+      if (!removeItem(inv, 'ammo', 1)) {
+        toast('Нет патронов');
+        atkCd = 0.4;
+        return;
+      }
+      atkCd = id === 'revolver' ? 0.45 : id === 'ak' ? 0.1 : 1.3;
+      shoot(id);
+      break;
+    case 'bow':
+      if (!removeItem(inv, 'arrow', 1)) {
+        toast('Нет стрел');
+        atkCd = 0.4;
+        return;
+      }
+      atkCd = 0.9;
+      swing = 0.5;
+      spawnProj('arrow', 70);
+      break;
+    case 'launcher':
+      if (launcherCheck > 0) {
+        toast('Проверка ракетницы…');
+        return;
+      }
+      if (launcherReload > 0) {
+        toast('Перезарядка…');
+        return;
+      }
+      if (!removeItem(inv, 'rocket', 1)) {
+        toast('Нет ракет');
+        atkCd = 0.4;
+        return;
+      }
+      launcherReload = LAUNCHER.RELOAD_TIME;
+      atkCd = 0.4;
+      swing = 0.8;
+      spawnProj('rocket', 45);
+      break;
+    case 'splint':
+      if (splintCd > 0) {
+        toast(`Шина: ждите ${Math.ceil(splintCd)} с`);
+        return;
+      }
+      if (player.hp >= PLAYER.MAX_HP) return;
+      removeItem(inv, 'splint', 1);
+      player.hp = Math.min(PLAYER.MAX_HP, player.hp + 30);
+      splintCd = SPLINT_COOLDOWN;
+      atkCd = 0.5;
+      break;
+    case 'tc':
+    case 'furnace':
+    case 'storage_box':
+      atkCd = 0.5;
+      placeDeployable(id);
+      break;
+    case 'door_wood':
+    case 'door_iron':
+    case 'door_mvk':
+      atkCd = 0.5;
+      placeDoor(id);
+      break;
+    default:
+      meleeOrGather(id);
+  }
+}
+
+function entityAt(x: number, y: number, z: number): { kind: 'bot' | 'boar'; ent: BotEntity | BoarEntity; head: boolean } | null {
+  for (const b of world.bots) {
+    if (b.alive && Math.hypot(b.pos.x - x, b.pos.z - z) < 0.55 && y > b.pos.y && y < b.pos.y + 1.9) {
+      return { kind: 'bot', ent: b, head: y > b.pos.y + 1.45 };
+    }
+  }
+  for (const b of world.boars) {
+    if (b.alive && Math.hypot(b.pos.x - x, b.pos.z - z) < 0.75 && y > b.pos.y && y < b.pos.y + 1.2) {
+      return { kind: 'boar', ent: b, head: false };
+    }
+  }
+  return null;
+}
+
+function updateProjectiles(dt: number): void {
+  for (let i = world.projectiles.length - 1; i >= 0; i--) {
+    const pr = world.projectiles[i]!;
+    pr.ttl -= dt;
+    let done = pr.ttl <= 0;
+    const speed = Math.hypot(pr.vel.x, pr.vel.y, pr.vel.z);
+    const steps = Math.max(1, Math.ceil((speed * dt) / 0.5));
+    const sdt = dt / steps;
+    for (let s = 0; s < steps && !done; s++) {
+      if (pr.kind === 'arrow') pr.vel.y -= ARROW_GRAVITY * sdt;
+      pr.pos.x += pr.vel.x * sdt;
+      pr.pos.y += pr.vel.y * sdt;
+      pr.pos.z += pr.vel.z * sdt;
+      const ent = entityAt(pr.pos.x, pr.pos.y, pr.pos.z);
+      const solid = pr.pos.y < getHeight(pr.pos.x, pr.pos.z) || pointInSolid(pr.pos.x, pr.pos.y, pr.pos.z);
+      if (ent || solid) {
+        done = true;
+        if (pr.kind === 'arrow') {
+          if (ent) hurt(ent.kind, ent.ent, BOW_DAMAGE, ent.head ? 'head' : 'body', 'bow');
+        } else {
+          const l = Math.hypot(pr.vel.x, pr.vel.y, pr.vel.z) || 1;
+          const dir: Vec3 = { x: pr.vel.x / l, y: pr.vel.y / l, z: pr.vel.z / l };
+          const res = explode(world, { ...pr.pos }, pr.ownerId, dir);
+          applyExplosionEvents(world, res.events);
+          addExplosionFx(pr.pos);
+        }
+      }
+    }
+    if (done) world.projectiles.splice(i, 1);
+  }
+}
+
+// ───────────── Взаимодействие ─────────────
+function pieceCenter(pieceId: number): { x: number; z: number } | null {
+  const p = world.pieces.find((q) => q.id === pieceId);
+  return p ? { x: p.gx * G + G / 2, z: p.gz * G + G / 2 } : null;
+}
+function interact(): void {
+  if (!player.alive) return;
+  const px = player.pos.x;
+  const pz = player.pos.z;
+  const cands: { d: number; act: () => void }[] = [];
+  const add = (x: number, z: number, r: number, act: () => void): void => {
+    const d = Math.hypot(x - px, z - pz);
+    if (d <= r) cands.push({ d, act });
+  };
+  for (const b of world.bags) add(b.pos.x, b.pos.z, 3.5, () => toastResult(pickupBag(world, player, b.id)));
+  for (const c of world.crates) if (!c.opened) add(c.pos.x, c.pos.z, 3, () => openCrate(c));
+  for (const c of world.carcasses) add(c.pos.x, c.pos.z, 3, () => toastResult(harvestCarcass(world, player, c.id)));
+  for (const t of world.tcs) {
+    add(t.pos.x, t.pos.z, 3.5, () => {
+      if (canAccessTc(t, player.id)) openPanel('tc', t.id);
+      else toast('Нет доступа к шкафу');
+    });
+  }
+  for (const s of world.storages) add(s.pos.x, s.pos.z, 3.5, () => openPanel('storage', s.id));
+  for (const f of world.furnaces) add(f.pos.x, f.pos.z, 3.5, () => openPanel('furnace', f.id));
+  for (const d of world.doors) {
+    const c = pieceCenter(d.pieceId);
+    if (!c) continue;
+    add(c.x, c.z, 4, () => {
+      if (d.locked && d.ownerId !== player.id) toast('Заперто');
+      else d.open = !d.open;
+    });
+  }
+  if (cands.length === 0) return;
+  cands.sort((a, b) => a.d - b.d);
+  cands[0]!.act();
+}
+
+// ───────────── Стройка ─────────────
+const BUILD_KINDS: BuildKind[] = ['foundation', 'wall', 'doorway', 'roof', 'stairs'];
+const BUILD_RU: Record<BuildKind, string> = { foundation: 'Фундамент', wall: 'Стена', doorway: 'Проём', roof: 'Потолок', stairs: 'Лестница' };
+const bs = { on: false, kind: 0, level: 0, rot: 0 };
+const ghostMat = new THREE.MeshBasicMaterial({ color: 0x44ff66, transparent: true, opacity: 0.4 });
+let ghost: THREE.Group | null = null;
+let ghostKey = '';
+function setBuild(v: boolean): void {
+  bs.on = v;
+  $('bar').style.display = v ? 'flex' : 'none';
+  if (!v && ghost) {
+    scene.remove(ghost);
+    ghost = null;
+    ghostKey = '';
+  }
+}
+function updateBuildBtn(): void {
+  $('bKind').textContent = `${BUILD_RU[BUILD_KINDS[bs.kind]!]} · эт.${bs.level + 1}`;
+}
+$('bBuild').addEventListener('click', () => setBuild(!bs.on));
+$('bKind').addEventListener('click', () => {
+  bs.kind = (bs.kind + 1) % BUILD_KINDS.length;
+});
+$('bRot').addEventListener('click', () => {
+  bs.rot = (bs.rot + 1) % 4;
+});
+$('bLvU').addEventListener('click', () => {
+  bs.level = Math.min(BUILD.MAX_LEVEL - 1, bs.level + 1);
+});
+$('bLvD').addEventListener('click', () => {
+  bs.level = Math.max(0, bs.level - 1);
+});
+$('bPlace').addEventListener('click', () => {
+  const c = aheadCell();
+  toastResult(placePiece(world, player, BUILD_KINDS[bs.kind]!, c.gx, c.gz, bs.level, bs.rot));
+});
+$('bUpg').addEventListener('click', () => {
+  const c = aheadCell();
+  let best: (typeof world.pieces)[number] | null = null;
+  for (const p of world.pieces) {
+    if (p.gx === c.gx && p.gz === c.gz && p.level === bs.level && (!best || p.kind === BUILD_KINDS[bs.kind])) best = p;
+  }
+  if (!best) {
+    toast('Нечего улучшать');
+    return;
+  }
+  const next = GRADE_ORDER[GRADE_ORDER.indexOf(best.grade) + 1];
+  if (!next) {
     toast('Максимальный уровень');
     return;
   }
-  const res = (upgradePiece as any)(W, player, target.id, nextGrade, env);
-  buildReport(res, 'Улучшено');
-  syncStructures();
+  toastResult(upgradePiece(world, player, best.id, next));
 });
-
-// ───────────── Чат и команды ─────────────
-const chatLines: string[] = [];
-function addChat(line: string): void {
-  const body = line.slice(line.indexOf(':') + 1).trim();
-  if (line.trim().startsWith('/') || body.startsWith('/')) return; // команды не попадают в чат и историю
-  chatLines.push(line);
-  if (chatLines.length > 50) chatLines.shift();
-  chatLog.textContent = '';
-  for (const l of chatLines.slice(-6)) $('div', '', chatLog, l);
-}
-
-function submitChat(raw: string): void {
-  const text = raw.trim();
-  if (!text) return;
-  if (text.startsWith('/')) {
-    runCommand(text);
-    return;
+function updateGhost(): void {
+  if (!bs.on) return;
+  updateBuildBtn();
+  const kind = BUILD_KINDS[bs.kind]!;
+  const key = `${kind}${bs.rot}`;
+  if (key !== ghostKey || !ghost) {
+    if (ghost) scene.remove(ghost);
+    ghost = pieceVisual(kind, bs.rot, ghostMat);
+    scene.add(ghost);
+    ghostKey = key;
   }
-  addChat(`${player.name}: ${text}`);
+  const c = aheadCell();
+  ghost.position.set(c.cx, pieceBase(c.gx, c.gz, bs.level), c.cz);
 }
+const selIsMallet = (): boolean => getSelectedStack(player.inventory)?.id === 'mallet';
 
-function findBot(name: string): any {
-  const n = name.toLowerCase();
-  return (W.bots as any[]).find((b) => String(b.name).toLowerCase() === n);
-}
-
-function runCommand(text: string): void {
-  const [cmd, ...a] = text.slice(1).split(/\s+/);
-  const c = (cmd ?? '').toLowerCase();
-  if (c === 'admin') {
-    if (a[0] === 'admin1' || a[0] === 'admin2') {
-      isAdmin = true;
-      toast('Режим админа: ' + a[0]);
-    } else toast('Неверный код');
-    return;
-  }
-  if (!isAdmin) {
-    toast('Нет прав');
-    return;
-  }
-  const p = player.pos;
-  if (c === 'tp') {
-    let x: number;
-    let z: number;
-    if (a.length >= 2 && !isNaN(Number(a[0])) && !isNaN(Number(a[1]))) {
-      x = Number(a[0]);
-      z = Number(a[1]);
-    } else {
-      const b = a[0] ? findBot(a[0]) : null;
-      if (!b) {
-        toast('Использование: /tp x z | /tp Bot1');
-        return;
-      }
-      x = b.pos.x;
-      z = b.pos.z;
-    }
-    p.x = clamp(x, -MAP_HALF + 2, MAP_HALF - 2);
-    p.z = clamp(z, -MAP_HALF + 2, MAP_HALF - 2);
-    p.y = groundAt(p.x, p.z, 1e9);
-    vy = 0;
-    toast(`Телепорт: ${p.x.toFixed(0)}, ${p.z.toFixed(0)}`);
-  } else if (c === 'tphere') {
-    const b = a[0] ? findBot(a[0]) : null;
-    if (!b) {
-      toast('Использование: /tphere Bot1');
-      return;
-    }
-    b.pos.x = p.x + Math.sin(player.yaw) * 2;
-    b.pos.z = p.z + Math.cos(player.yaw) * 2;
-    b.pos.y = getHeight(b.pos.x, b.pos.z);
-    toast(`${b.name} телепортирован`);
-  } else if (c === 'give') {
-    const id = a[0];
-    const n = Math.max(1, Math.min(9999, Math.floor(Number(a[1] ?? 1)) || 1));
-    if (!id) {
-      toast('Использование: /give item [кол-во]');
-      return;
-    }
-    addItemOrDrop(W, player, makeStack(id as ItemId, n));
-    toast(`Выдано: ${id} ×${n}`);
-  } else if (c === 'fly') {
-    fly = !fly;
-    vy = 0;
-    toast('Полёт: ' + (fly ? 'вкл (с коллизиями)' : 'выкл'));
-  } else toast('Неизвестная команда');
-}
-
-// ───────────── Смерть / респаун / подбор ─────────────
-function randomSpawn(): { x: number; y: number; z: number } {
-  const R = MAP_HALF * 0.9;
-  for (let i = 0; i < 300; i++) {
-    const x = (Math.random() * 2 - 1) * R;
-    const z = (Math.random() * 2 - 1) * R;
-    if (isBeach(x, z) && !inSafeZone(W, x, z)) return { x, y: getHeight(x, z), z };
-  }
-  return { x: 0, y: getHeight(0, 0), z: 0 };
-}
-
-function handleDeath(): void {
-  deathHandled = true;
-  fly = false;
-  const stacks: ItemStack[] = [];
-  const inv = player.inventory;
-  for (const arr of [inv.hotbar, inv.backpack] as (ItemStack | null)[][]) {
-    for (let i = 0; i < arr.length; i++) {
-      if (arr[i]) stacks.push(arr[i]!);
-      arr[i] = null;
-    }
-  }
-  for (const k of ['helmet', 'chest'] as const) {
-    if (player.armor[k]) stacks.push(makeStack(player.armor[k], 1));
-    player.armor[k] = null;
-  }
-  if (stacks.length) dropStacks(W, { ...player.pos }, stacks);
-  respawnT = 5;
-  deadEl.style.display = 'flex';
-}
-
+// ───────────── Респавн / смерть ─────────────
 function respawn(): void {
-  const s = randomSpawn();
-  player.pos.x = s.x;
-  player.pos.y = s.y;
-  player.pos.z = s.z;
-  player.hp = 100;
+  const inv = respawnInventory();
+  player.inventory = inv;
+  player.armor = inv.armor;
+  player.hp = PLAYER.MAX_HP;
   player.alive = true;
-  lastHp = 100;
-  vy = 0;
-  deathHandled = false;
-  deadEl.style.display = 'none';
+  player.pos = findSpawn();
+  ctl.vy = 0;
+  lastHp = player.hp;
+  $('dead').style.display = 'none';
 }
-
-function hasFreeSlot(): boolean {
-  const inv = player.inventory;
-  return (inv.backpack as (ItemStack | null)[]).some((s) => !s) || (inv.hotbar as (ItemStack | null)[]).some((s) => !s);
-}
-
-function pickupDrops(): void {
-  const list = world.bags as any[];
-  for (let i = list.length - 1; i >= 0; i--) {
-    const d = list[i];
-    if (Math.hypot(d.pos.x - player.pos.x, d.pos.z - player.pos.z) > 2.2) continue;
-    if (!hasFreeSlot()) return;
-    const stacks: ItemStack[] = d.items ?? [];
-    list.splice(i, 1);
-    for (const s of stacks) addItemOrDrop(W, player, s);
+function checkDeath(): void {
+  if (player.alive && player.hp <= 0) {
+    player.alive = false;
+    player.hp = 0;
+    dropInventoryOnDeath(world, player);
+    resetBotBrains();
+    closePanel();
+    setBag(false);
+    $('dead').style.display = 'flex';
   }
 }
 
-// ───────────── Игровой цикл ─────────────
-let last = performance.now();
-let structT = 0;
-let uiT = 0;
+// ───────────── Синхронизация визуала ─────────────
+function syncVisuals(dt: number): void {
+  const near = (p: { x: number; z: number }, r: number): boolean => Math.hypot(p.x - player.pos.x, p.z - player.pos.z) < r;
+  syncList(world.bots.filter((b) => b.alive && near(b.pos, 260)), meshMaps.bots, layer.bots, (b) => makeHuman(b.id), (o, b) => updateBotMesh(o, b, dt));
+  syncList(world.boars.filter((b) => b.alive && near(b.pos, 260)), meshMaps.boars, layer.boars, () => makeBoar(), (o, b) => updateBoarMesh(o, b, dt));
+  syncList(world.carcasses, meshMaps.carcasses, layer.carcasses, () => {
+    const b = makeBoar();
+    b.rotation.z = Math.PI / 2;
+    return b;
+  }, (o, c) => {
+    o.position.set(c.pos.x, c.pos.y + 0.5, c.pos.z);
+  });
+  syncList(world.bags, meshMaps.bags, layer.bags, () => {
+    const g = new THREE.Group();
+    const s = mk(gSphere, 0x8a6a3a, 0, 0.25, 0);
+    s.scale.set(0.35, 0.28, 0.35);
+    g.add(s);
+    g.add(mk(new THREE.ConeGeometry(0.1, 0.2, 6), 0x6b4f2a, 0, 0.55, 0));
+    return g;
+  }, (o, b) => o.position.set(b.pos.x, b.pos.y, b.pos.z));
+  syncList(world.pieces, meshMaps.pieces, layer.pieces, (p) => {
+    const g = pieceVisual(p.kind, p.rot, mat(GRADE_COLOR[p.grade]));
+    g.userData.grade = p.grade;
+    return g;
+  }, (o, p) => {
+    if (o.userData.grade !== p.grade) {
+      layer.pieces.remove(o);
+      meshMaps.pieces.delete(p.id);
+      return;
+    }
+    o.position.set(p.gx * G + G / 2, pieceBase(p.gx, p.gz, p.level), p.gz * G + G / 2);
+  });
+  syncList(world.doors, meshMaps.doors, layer.doors, (d) => mk(boxGeo(1.2, 2.2, 0.12), d.tier === 'wood' ? 0x7a5230 : d.tier === 'iron' ? 0x6d7782 : 0x7a56c8), (o, d) => {
+    const p = world.pieces.find((q) => q.id === d.pieceId);
+    o.visible = !d.open && !!p;
+    if (!p) return;
+    const f = EDGE[p.rot & 3]!;
+    o.position.set(p.gx * G + G / 2 + f[0] * (G / 2 - 0.15), pieceBase(p.gx, p.gz, p.level) + 1.1, p.gz * G + G / 2 + f[1] * (G / 2 - 0.15));
+    o.rotation.y = f[0] === 0 ? 0 : Math.PI / 2;
+  });
+  syncList(world.tcs, meshMaps.tcs, layer.deploy, () => {
+    const g = new THREE.Group();
+    g.add(mk(boxGeo(0.9, 1.8, 0.5), 0x5b4a3a, 0, 0.9, 0));
+    g.add(mk(boxGeo(0.7, 0.3, 0.05), 0xd4a72c, 0, 1.4, 0.27));
+    return g;
+  }, (o, t) => o.position.set(t.pos.x, t.pos.y, t.pos.z));
+  syncList(world.storages, meshMaps.storages, layer.deploy, () => {
+    const g = new THREE.Group();
+    g.add(mk(boxGeo(1.1, 0.7, 0.8), 0x9a6b3a, 0, 0.35, 0));
+    g.add(mk(boxGeo(1.14, 0.12, 0.84), 0x6e4b27, 0, 0.74, 0));
+    return g;
+  }, (o, s) => o.position.set(s.pos.x, s.pos.y, s.pos.z));
+  syncList(world.furnaces, meshMaps.furnaces, layer.deploy, () => {
+    const g = new THREE.Group();
+    g.add(mk(new THREE.CylinderGeometry(0.55, 0.65, 1.0, 8), 0x7f8186, 0, 0.5, 0));
+    g.add(mk(new THREE.CylinderGeometry(0.15, 0.2, 0.8, 8), 0x55575b, 0.25, 1.3, 0));
+    const fire = mk(boxGeo(0.4, 0.3, 0.05), 0xff7a1a, 0, 0.45, 0.6);
+    fire.name = 'fire';
+    g.add(fire);
+    return g;
+  }, (o, f) => {
+    o.position.set(f.pos.x, f.pos.y, f.pos.z);
+    const fire = o.getObjectByName('fire');
+    if (fire) fire.visible = f.on;
+  });
+  syncList(world.projectiles, meshMaps.proj, layer.proj, (p) => {
+    const g = new THREE.Group();
+    if (p.kind === 'arrow') {
+      g.add(mk(new THREE.CylinderGeometry(0.015, 0.015, 0.8, 5), 0x8a6a3a));
+      g.add(mk(new THREE.ConeGeometry(0.04, 0.12, 5), 0x888888, 0, 0.45, 0));
+    } else {
+      g.add(mk(new THREE.CylinderGeometry(0.07, 0.07, 0.7, 8), 0x55603f));
+      g.add(mk(new THREE.ConeGeometry(0.07, 0.2, 8), 0xc0392b, 0, 0.45, 0));
+    }
+    return g;
+  }, (o, p) => {
+    o.position.set(p.pos.x, p.pos.y, p.pos.z);
+    const v = new THREE.Vector3(p.vel.x, p.vel.y, p.vel.z).normalize();
+    o.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), v);
+  });
+}
 
-function update(dt: number): void {
-  clock += dt;
-  actCd = Math.max(0, actCd - dt);
+let streamT = 0;
+function streamStatics(): void {
+  stream(world.nodes, meshMaps.nodes, 170, (n) => n.alive, (n) => n.pos, makeNodeMesh, layer.nodes);
+  stream(world.barrels, meshMaps.barrels, 200, (b) => b.alive, (b) => b.pos, makeBarrelMesh, layer.barrels);
+  stream(world.crates, meshMaps.crates, 200, (c) => !c.opened, (c) => c.pos, makeCrateMesh, layer.crates);
+}
+
+function tickRespawns(dt: number): void {
+  for (const [id, t] of nodeRespawn) {
+    const n = world.nodes.find((x) => x.id === id);
+    if (!n || n.alive) {
+      nodeRespawn.delete(id);
+      continue;
+    }
+    if (t - dt <= 0) {
+      n.alive = true;
+      n.hp = NODE_HP[n.kind];
+      nodeRespawn.delete(id);
+    } else nodeRespawn.set(id, t - dt);
+  }
+  for (const [id, t] of barrelRespawn) {
+    const b = world.barrels.find((x) => x.id === id);
+    if (!b) {
+      barrelRespawn.delete(id);
+      continue;
+    }
+    if (t - dt <= 0) {
+      b.alive = true;
+      b.hp = barrelMax.get(id) ?? 20;
+      barrelRespawn.delete(id);
+    } else barrelRespawn.set(id, t - dt);
+  }
+}
+
+// ───────────── HUD ─────────────
+let slowT = 0;
+function updateHud(dt: number, phase: string, remaining: number): void {
+  $('hpf').style.width = `${clamp((player.hp / PLAYER.MAX_HP) * 100, 0, 100)}%`;
+  $('hpt').textContent = `${Math.max(0, Math.round(player.hp))}`;
+  const m = Math.floor(remaining / 60);
+  const s = Math.floor(remaining % 60);
+  $('clock').textContent = `${phase === 'day' ? '☀ День' : '☾ Ночь'} ${m}:${String(s).padStart(2, '0')}${ctl.fly ? ' · полёт' : ''}`;
+  toastT -= dt;
+  if (toastT <= 0) $('toast').style.opacity = '0';
+  hitT = Math.max(0, hitT - dt);
+  $('hitm').style.opacity = hitT > 0 ? '1' : '0';
+  if (player.hp < lastHp) hurtT = 0.5;
+  lastHp = player.hp;
+  hurtT = Math.max(0, hurtT - dt);
+  $('hurt').style.opacity = String(hurtT * 1.6);
+  hotbarEls.forEach((el, i) => paintSlot(el, { area: 'hotbar', index: i }));
+  chatShowT = Math.max(0, chatShowT - dt);
+  const log = $('chatlog');
+  log.style.display = chatShowT > 0 || chatOpen ? 'block' : 'none';
+  setHtml(log, chatMsgs.slice(-6).map((c) => `<div><b>${c.from.replace(/</g, '&lt;')}:</b> ${c.text.replace(/</g, '&lt;')}</div>`).join(''));
+  if (bagOpen) {
+    backpackEls.forEach((el, i) => paintSlot(el, { area: 'backpack', index: i }));
+    armorEls.forEach((el, i) => paintSlot(el, { area: 'armor', index: i }));
+    updatePanel();
+  }
+  slowT -= dt;
+  if (slowT <= 0) {
+    slowT = 0.25;
+    if (bagOpen) updateCraft();
+    if (mapOpen) drawMap();
+  }
+}
+
+// ───────────── Главный цикл ─────────────
+let lastT = performance.now();
+function frame(now: number): void {
+  requestAnimationFrame(frame);
+  const dt = Math.min(0.05, (now - lastT) / 1000);
+  lastT = now;
+  world.time += dt;
+  rebuildColliders();
+
+  atkCd = Math.max(0, atkCd - dt);
+  splintCd = Math.max(0, splintCd - dt);
+  launcherReload = Math.max(0, launcherReload - dt);
+  launcherCheck = Math.max(0, launcherCheck - dt);
+  const selId = getSelectedStack(player.inventory)?.id ?? '';
+  if (selId !== lastSelId) {
+    lastSelId = selId;
+    if (selId === 'launcher') launcherCheck = LAUNCHER.CHECK_TIME;
+    if (selId === 'mallet' && !bs.on) setBuild(true);
+  }
 
   if (player.alive) {
     movePlayer(dt);
-    if (actHeld) attack();
-    pickupDrops();
-  } else {
-    if (!deathHandled) handleDeath();
-    respawnT -= dt;
-    if (respawnT <= 0) respawn();
-  }
-
-  tickBotsAndWildlife(W, env, dt);
-  if (!player.alive && !deathHandled) handleDeath();
-
-  if (player.hp < lastHp - 0.5) {
-    hitFx.style.opacity = '1';
-    setTimeout(() => (hitFx.style.opacity = '0'), 120);
-  }
-  lastHp = player.hp;
-
-  structT -= dt;
-  if (structT <= 0) {
-    structT = 0.25;
-    syncStructures();
-  }
-  syncEntities(dt);
-
-  for (let i = tracers.length - 1; i >= 0; i--) {
-    tracers[i]!.ttl -= dt;
-    if (tracers[i]!.ttl <= 0) {
-      scene.remove(tracers[i]!.o);
-      tracers[i]!.o.geometry.dispose();
-      tracers.splice(i, 1);
+    if (ctl.attackHeld || ctl.keys.has('KeyF')) {
+      const id = selId;
+      if (id === 'ak' || !['bow', 'launcher', 'splint', 'tc', 'furnace', 'storage_box', 'revolver', 'rifle', 'door_wood', 'door_iron', 'door_mvk'].includes(id)) doAttack();
     }
   }
+  tickBotsAndWildlife(world, dt);
+  tickFurnaces(world, dt);
+  tickBags(world, dt);
+  updateProjectiles(dt);
+  tickRespawns(dt);
+  checkDeath();
 
-  if (bs.on) {
-    const c = buildCell();
-    ghost.visible = true;
-    ghost.position.set((c.gx + 0.5) * G, baseY(c.gx, c.gz) + bs.level * G + G / 2, (c.gz + 0.5) * G);
-  } else ghost.visible = false;
-
-  uiT -= dt;
-  if (uiT <= 0) {
-    uiT = 0.2;
-    hpFill.style.width = clamp(player.hp, 0, 100) + '%';
-    const u = clock % CYCLE;
-    const day = u < DAY_S;
-    const left = Math.ceil(day ? DAY_S - u : CYCLE - u);
-    hudInfo.textContent = `${day ? 'День' : 'Ночь'} ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}${fly ? ' · полёт' : ''}`;
-    refreshHotbar();
-    if (dBag.classList.contains('open')) refreshBag();
-    if (dMap.classList.contains('open')) drawMap();
+  streamT -= dt;
+  if (streamT <= 0) {
+    streamT = 0.4;
+    streamStatics();
   }
-}
+  updateChunks();
+  syncVisuals(dt);
+  updateGhost();
+  updateFx(dt);
+  updateHeld(dt);
+  void selIsMallet;
 
-function frame(now: number): void {
-  requestAnimationFrame(frame);
-  let dt = (now - last) / 1000;
-  last = now;
-  if (!(dt > 0)) return;
-  if (dt > MAX_DT) dt = MAX_DT;
-  update(dt);
   camera.position.set(player.pos.x, player.pos.y + EYE, player.pos.z);
-  camera.rotation.set(player.pitch, player.yaw + Math.PI, 0);
-  applyDayNight();
+  camera.rotation.set(player.pitch, player.yaw, 0);
+  water.position.x = Math.round(player.pos.x / 50) * 50;
+  water.position.z = Math.round(player.pos.z / 50) * 50;
+
+  const dn = applyDayNight();
+  updateHud(dt, dn.phase, dn.remaining);
   renderer.render(scene, camera);
 }
-
-// ───────────── Старт ─────────────
-resetBotBrains();
-initBotsAndWildlife(W, env);
-respawn();
-rebuildIndex();
-syncStructures();
-refreshHotbar(true);
-refreshBuildUi();
-addChat('Система: добро пожаловать!');
-requestAnimationFrame((t) => {
-  last = t;
-  frame(t);
-});
+requestAnimationFrame(frame);
