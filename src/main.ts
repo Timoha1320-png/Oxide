@@ -1169,7 +1169,7 @@ button:active{background:#555c}
 #chatrow,#dead{z-index:20}
 #chatrow input,#dead button{touch-action:manipulation}
 .drawer,#panel{z-index:30;touch-action:pan-y;-webkit-overflow-scrolling:touch}
-';
+`;
 document.head.appendChild(styleEl);
 let vpMeta = document.querySelector('meta[name=viewport]');
 if (!vpMeta) {
