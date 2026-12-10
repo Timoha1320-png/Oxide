@@ -2793,10 +2793,12 @@ bSuicide.style.cssText = 'margin-top:8px;width:100%;touch-action:manipulation';
 bSuicide.addEventListener('pointerdown', (e) => {
   e.stopPropagation();
   e.preventDefault();
-  if (!player.alive) return;
   openSet(false);
+  lastDeath = { x: player.pos.x, z: player.pos.z };
   player.hp = 0;
   player.alive = false;
+  deadBox.style.display = 'flex';
+  renderDead();
 });
 dSet.appendChild(bSuicide);
 $('dSpawns').style.cssText = 'display:flex;flex-wrap:wrap;justify-content:center;gap:8px;pointer-events:auto';
