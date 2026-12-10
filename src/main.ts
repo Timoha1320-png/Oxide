@@ -2657,12 +2657,15 @@ const dampRecoil = (): void => {
   requestAnimationFrame(dampRecoil);
   const dp = camera.rotation.x - prevPitch;
   const dy = camera.rotation.y - prevYaw;
-  const k = typeof adsOn !== 'undefined' && adsOn ? 0.14 : 0.22;
-  if (dp > 0.004 && dp < 0.25) camera.rotation.x = prevPitch + dp * k;
-  if (Math.abs(dy) > 0.003 && Math.abs(dy) < 0.08) camera.rotation.y = prevYaw + dy * 0.35;
+  const inAds = camera.fov < 60;
+  const kp = inAds ? 0.14 : 0.24;
+  const ky = inAds ? 0.22 : 0.38;
+  if (dp > 0.004 && dp < 0.25) camera.rotation.x = prevPitch + dp * kp;
+  if (Math.abs(dy) > 0.003 && Math.abs(dy) < 0.08) camera.rotation.y = prevYaw + dy * ky;
   prevPitch = camera.rotation.x;
   prevYaw = camera.rotation.y;
 };
+requestAnimationFrame(dampRecoil);
 requestAnimationFrame(dampRecoil);
 type BagPoint = { id: number; x: number; z: number; cdUntil: number };
 const sleepBags: BagPoint[] = [];
