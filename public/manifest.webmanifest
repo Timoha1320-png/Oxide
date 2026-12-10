@@ -1,0 +1,10 @@
+{
+  "name": "Oxide",
+  "short_name": "Oxide",
+  "start_url": "/Oxide/",
+  "scope": "/Oxide/",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#000000",
+  "theme_color": "#000000"
+}
