@@ -22,6 +22,7 @@
         </div>
       </div>
     </div>
+    <button id="toLobby" style="display:none;position:fixed;left:10px;top:max(10px,env(safe-area-inset-top));z-index:9000;padding:7px 11px;border-radius:9px;border:1px solid #ffffff2a;background:#0b1018cc;color:#fff;font-family:system-ui,-apple-system,sans-serif;font-size:12px;font-weight:700;touch-action:manipulation">Лобби</button>
     <script>
       (() => {
         const CATS = [
@@ -39,26 +40,35 @@
         const list = document.getElementById('srvList');
         const box = document.getElementById('boot');
         const inp = document.getElementById('wsInp');
+        const toLobby = document.getElementById('toLobby');
         if (inp) inp.value = localStorage.getItem('oxide_ws_v1') || '';
 
-        let activeCat = 'solo';
-        let entering = false;
+        let activeCat = localStorage.getItem('oxide_srv_cat_v1') || 'solo';
+        let busy = false;
+        let loadTimer = 0;
 
         const runLoad = (ms, label, onDone) => {
+          clearTimeout(loadTimer);
           if (prog) prog.style.display = 'block';
           if (sub) {
             sub.style.display = label ? 'block' : 'none';
             sub.textContent = label || '';
           }
-          const t0 = performance.now();
-          const step = (now) => {
-            const k = Math.min(1, (now - t0) / ms);
-            const ease = 1 - Math.pow(1 - k, 3);
-            if (bar) bar.style.width = (ease * 100).toFixed(1) + '%';
-            if (k < 1) requestAnimationFrame(step);
-            else onDone();
-          };
-          requestAnimationFrame(step);
+          if (bar) {
+            bar.style.transition = 'none';
+            bar.style.width = '0%';
+            void bar.offsetWidth;
+            bar.style.transition = `width ${ms}ms cubic-bezier(.22,1,.36,1)`;
+            bar.style.width = '100%';
+          }
+          loadTimer = setTimeout(onDone, ms);
+        };
+
+        const showLobby = () => {
+          busy = false;
+          if (prog) prog.style.display = 'none';
+          if (sub) sub.style.display = 'none';
+          if (pick) pick.style.display = 'flex';
         };
 
         const draw = () => {
@@ -67,7 +77,7 @@
             (c) =>
               `<button data-cat="${c.id}" style="text-align:left;padding:9px 10px;border-radius:9px;border:1px solid ${c.id === activeCat ? '#e06d3b' : '#ffffff22'};background:${c.id === activeCat ? '#c84b2a' : '#141922'};color:#fff;font-size:12px;font-weight:700;touch-action:manipulation">${c.label}</button>`,
           ).join('');
-          const cur = CATS.find((c) => c.id === activeCat) || CATS[0];
+          const cur = CATS.find((c) => c.id === activeCat) || CATS[2];
           list.innerHTML = cur.list
             .map(
               (s) =>
@@ -77,15 +87,31 @@
         };
 
         const enter = (cat, id, name, ws) => {
-          if (entering) return;
-          entering = true;
+          if (busy) return;
+          busy = true;
           localStorage.setItem('oxide_srv_cat_v1', cat);
           localStorage.setItem('oxide_srv_v1', id);
           if (ws) localStorage.setItem('oxide_ws_v1', ws);
           else localStorage.removeItem('oxide_ws_v1');
           if (pick) pick.style.display = 'none';
-          runLoad(3800, `Вход: ${name}`, () => box?.remove());
+          runLoad(3000, `Вход: ${name}`, () => {
+            busy = false;
+            if (box) box.style.display = 'none';
+            if (toLobby) toLobby.style.display = 'block';
+          });
         };
+
+        toLobby?.addEventListener('click', () => {
+          if (busy) return;
+          busy = true;
+          if (toLobby) toLobby.style.display = 'none';
+          if (pick) pick.style.display = 'none';
+          if (box) box.style.display = 'flex';
+          runLoad(3000, 'Возврат в лобби', () => {
+            draw();
+            showLobby();
+          });
+        });
 
         tabs?.addEventListener('click', (e) => {
           const b = e.target.closest('button[data-cat]');
@@ -107,11 +133,7 @@
         });
 
         draw();
-        runLoad(3200, 'Загрузка RELIZOXIDE', () => {
-          if (prog) prog.style.display = 'none';
-          if (sub) sub.style.display = 'none';
-          if (pick) pick.style.display = 'flex';
-        });
+        runLoad(900, 'Загрузка RELIZOXIDE', showLobby);
       })();
     </script>
     <script type="module" src="/src/main.ts"></script>
