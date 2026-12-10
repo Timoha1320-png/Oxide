@@ -3199,3 +3199,73 @@ const watchHpDeath = (): void => {
   }
 };
 origRaf(watchHpDeath);
+deadBox.addEventListener(
+  'pointerdown',
+  (e) => {
+    const btn = (e.target as HTMLElement | null)?.closest('button');
+    if (!btn || !deadBox.contains(btn)) return;
+    const txt = btn.textContent ?? '';
+    let bag: BagPoint | null = null;
+    if (txt !== 'Пляж') {
+      const m = txt.match(/^Спалка (\d+)$/);
+      if (!m) return;
+      bag = sleepBags[Number(m[1]) - 1] ?? null;
+      if (!bag || performance.now() < bag.cdUntil) return;
+    }
+    e.stopImmediatePropagation();
+    e.preventDefault();
+    const tx = bag ? bag.x : 0;
+    const tz = bag ? bag.z : MAP_HALF - 45;
+    if (bag) {
+      const cd = performance.now() + 30000;
+      for (const o of sleepBags) if (Math.hypot(o.x - bag.x, o.z - bag.z) <= 60) o.cdUntil = cd;
+    }
+    player.alive = false;
+    player.hp = 0;
+    respawn();
+    spawnLockUntil = performance.now() + 1000;
+    deadBox.style.display = 'none';
+    setTimeout(() => {
+      player.hp = 100;
+      player.alive = true;
+      player.pos.x = tx;
+      player.pos.z = tz;
+      player.pos.y = getHeight(tx, tz) + 0.1;
+    }, 60);
+  },
+  true,
+);
+
+const noiseShot = (dur: number, cutoff: number, vol: number): void => {
+  if (!actx || actx.state !== 'running') return;
+  const len = Math.floor(actx.sampleRate * dur);
+  const buf = actx.createBuffer(1, len, actx.sampleRate);
+  const ch = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) ch[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.28));
+  const src = actx.createBufferSource();
+  src.buffer = buf;
+  const flt = actx.createBiquadFilter();
+  flt.type = 'lowpass';
+  flt.frequency.setValueAtTime(cutoff, actx.currentTime);
+  const gain = actx.createGain();
+  gain.gain.setValueAtTime(vol, actx.currentTime);
+  gain.gain.exponentialRampToValueAtTime(0.001, actx.currentTime + dur);
+  src.connect(flt);
+  flt.connect(gain);
+  gain.connect(actx.destination);
+  src.start();
+};
+
+$('bAttack').addEventListener('pointerdown', () => {
+  const held = player.inventory.hotbar[player.inventory.selected]?.id;
+  if (held === 'ak') noiseShot(0.14, 1500, 0.24);
+  else if (held === 'rifle') noiseShot(0.2, 1100, 0.28);
+  else if (held === 'revolver') noiseShot(0.12, 1900, 0.22);
+});
+
+setInterval(() => {
+  if (!actx || actx.state !== 'running' || !player.alive || Math.random() > 0.45) return;
+  const base = 2400 + Math.random() * 1400;
+  beep(base, base + 550, 0.06, 'sine', 0.025);
+  setTimeout(() => beep(base + 400, base - 250, 0.08, 'sine', 0.022), 95);
+}, 4200);
