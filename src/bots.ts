@@ -565,7 +565,7 @@ export function updateBots(world: BotsWorld, env: BotEnv, dt: number): void {
           brain.side = -brain.side;
         }
       } else {
-                if (s.mode !== 'attack') brain.atkCd = Math.max(brain.atkCd, 0.55);
+                if (s.mode !== 'attack') brain.atkCd = Math.max(brain.atkCd, 0.25);
         s.mode = 'attack';
         faceTo(bot, tp.x, tp.z);
         if (brain.atkCd <= 0 && !inSafe) botAttack(world, bot, brain, target);
