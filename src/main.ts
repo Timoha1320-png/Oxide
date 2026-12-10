@@ -2476,12 +2476,6 @@ document.querySelectorAll<HTMLElement>('.drawer').forEach((d) => {
   d.style.zIndex = '30';
   d.style.touchAction = 'pan-y';
 });
-document.title = 'OK';
-window.addEventListener('error', (e) => toast('ERR: ' + e.message));
-window.addEventListener('pointerdown', (e) => {
-  const t = (e.target as HTMLElement | null)?.closest('button');
-  if (t) toast('TAP: ' + t.id);
-}, true);
 const showDrawer = (id: string, open: boolean, side: 'left' | 'right'): void => {
   const el = $(id);
   el.style.transform = 'none';
@@ -2489,3 +2483,19 @@ const showDrawer = (id: string, open: boolean, side: 'left' | 'right'): void => 
 };
 $('bBag').addEventListener('pointerdown', () => showDrawer('dBag', bagOpen, 'left'));
 $('bMap').addEventListener('pointerdown', () => showDrawer('dMap', mapOpen, 'right'));
+for (const [id, side, close] of [
+  ['dBag', 'left', () => setBag(false)],
+  ['dMap', 'right', () => setMap(false)],
+] as const) {
+  const d = $(id);
+  const x = document.createElement('button');
+  x.textContent = '×';
+  x.style.cssText = 'position:sticky;top:0;float:right;z-index:2;padding:4px 10px;font-size:18px;touch-action:manipulation';
+  x.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    e.preventDefault();
+    close();
+    showDrawer(id, false, side);
+  });
+  d.prepend(x);
+}
