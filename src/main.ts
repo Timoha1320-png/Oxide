@@ -1041,7 +1041,7 @@ function makeHeld(id: ItemId | null): THREE.Group {
       g.add(mk(gRockSm, id ? 0x8d9096 : 0xe0b48f, 0, 0, 0)).scale.setScalar(0.18);
   }
   g.position.set(0.32, -0.3, -0.55);
-  g.rotation.y = -0.15;
+    g.rotation.y = id === 'stone_axe' || id === 'iron_axe' ? -Math.PI / 2 : -0.15;
   heldCache.set(key, g);
   return g;
 }
