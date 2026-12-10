@@ -1894,7 +1894,7 @@ function openCrate(c: Crate): void {
 const MELEE_DMG: Partial<Record<ItemId, number>> = {
   cobblestone: 10, stone_axe: 18, iron_axe: 25, stone_pickaxe: 14, iron_pickaxe: 20, mallet: 15,
 };
-const isGatherTool = (id: ItemId | undefined): boolean => !!id && id !== 'hand' && id in GATHER_COOLDOWN;
+const isGatherTool = (id: ItemId | undefined): boolean => !!id && id in GATHER_COOLDOWN;
 
 function shoot(w: 'revolver' | 'ak' | 'rifle'): void {
   const o = eyePos();
