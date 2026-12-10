@@ -1162,6 +1162,13 @@ button:active{background:#555c}
 #chatrow{position:absolute;left:8px;right:8px;top:calc(8px + env(safe-area-inset-top));display:none;gap:6px;z-index:9}
 #chatrow input{flex:1;font-size:16px;padding:8px;border-radius:8px;border:1px solid #fff5;background:#000c;color:#fff;-webkit-user-select:text;user-select:text}
 #dead{position:absolute;inset:0;background:#400c;display:none;flex-direction:column;align-items:center;justify-content:center;gap:14px;font-size:22px;pointer-events:auto}
+#zoneL,#zoneR{z-index:1}
+#menu,#bar,#bSprint,#bAttack,#bUse,#bJump,#hotbar{z-index:10}
+#menu{flex-direction:row;flex-wrap:wrap;justify-content:flex-end;max-width:62vw}
+#menu button{padding:6px 9px;font-size:12px}
+#chatrow,#dead{z-index:20}
+#chatrow input{touch-action:manipulation}
+.drawer,#panel{z-index:30;touch-action:pan-y;-webkit-overflow-scrolling:touch}
 `;
 document.head.appendChild(styleEl);
 let vpMeta = document.querySelector('meta[name=viewport]');
@@ -1255,7 +1262,7 @@ function invTargetFor(s: ItemStack): SlotRef | null {
   const inv = player.inventory;
   for (const area of ['hotbar', 'backpack'] as const) {
     const arr = inv[area];
-    for (let i = 0; i < arr.length; i++) if (canMerge(arr[i], s)) return { area, index: i };
+    for (let i = 0; i < arr.length; i++) if (arr[i] && canMerge(arr[i]!, s)) return { area, index: i };
   }
   for (const area of ['hotbar', 'backpack'] as const) {
     const arr = inv[area];
@@ -1269,7 +1276,7 @@ function containerTargetFor(s: ItemStack): SlotRef | null {
   if (area === 'furnace') return { area, index: s.id === FURNACE.FUEL_ITEM ? 1 : 0, containerId: id };
   const arr = containerContents(world, area, id);
   if (!arr) return null;
-  for (let i = 0; i < arr.length; i++) if (canMerge(arr[i], s)) return { area, index: i, containerId: id };
+  for (let i = 0; i < arr.length; i++) if (arr[i] && canMerge(arr[i]!, s)) return { area, index: i, containerId: id };
   for (let i = 0; i < arr.length; i++) if (!arr[i]) return { area, index: i, containerId: id };
   return area === 'bag' ? { area, index: arr.length, containerId: id } : null;
 }
@@ -1345,6 +1352,7 @@ $('craft').addEventListener('click', (e) => {
   if (!b) return;
   if (b.dataset.c) toastResult(craftItem(world, player, b.dataset.c as ItemId));
   else if (b.dataset.l) toastResult(learnItem(player, b.dataset.l as ItemId));
+  updateCraft();
 });
 $('bDrop').addEventListener('click', () => {
   const ref = uiSel ?? { area: 'hotbar' as const, index: player.inventory.selected };
@@ -1404,6 +1412,7 @@ function updatePanel(): void {
 function setBag(v: boolean): void {
   bagOpen = v;
   $('dBag').classList.toggle('open', v);
+  if (v) updateCraft();
   if (!v) {
     uiSel = null;
     closePanel();
@@ -1464,6 +1473,9 @@ function drawMap(): void {
   c.font = '11px sans-serif';
   for (const p of world.pois) {
     c.fillRect(mx(p.pos.x) - 3, mx(p.pos.z) - 3, 6, 6);
+    c.strokeStyle = '#000';
+    c.lineWidth = 3;
+    c.strokeText(p.name, mx(p.pos.x) + 5, mx(p.pos.z) - 4);
     c.fillText(p.name, mx(p.pos.x) + 5, mx(p.pos.z) - 4);
   }
   c.save();
@@ -1670,6 +1682,7 @@ $('bSprint').addEventListener('click', () => {
 $('bResp').addEventListener('click', respawn);
 
 window.addEventListener('keydown', (e) => {
+  if (chatOpen) return;
   if (e.code === 'Enter') {
     setChat(true);
     e.preventDefault();
@@ -1881,7 +1894,7 @@ function openCrate(c: Crate): void {
 const MELEE_DMG: Partial<Record<ItemId, number>> = {
   cobblestone: 10, stone_axe: 18, iron_axe: 25, stone_pickaxe: 14, iron_pickaxe: 20, mallet: 15,
 };
-const isGatherTool = (id: ItemId | undefined): boolean => !!id && id in GATHER_COOLDOWN;
+const isGatherTool = (id: ItemId | undefined): boolean => !!id && id !== 'hand' && id in GATHER_COOLDOWN;
 
 function shoot(w: 'revolver' | 'ak' | 'rifle'): void {
   const o = eyePos();
@@ -2321,7 +2334,7 @@ function syncVisuals(dt: number): void {
 
 let streamT = 0;
 function streamStatics(): void {
-  stream(world.nodes, meshMaps.nodes, 170, (n) => n.alive, (n) => n.pos, makeNodeMesh, layer.nodes);
+  stream(world.nodes, meshMaps.nodes, 260, (n) => n.alive, (n) => n.pos, makeNodeMesh, layer.nodes);
   stream(world.barrels, meshMaps.barrels, 200, (b) => b.alive, (b) => b.pos, makeBarrelMesh, layer.barrels);
   stream(world.crates, meshMaps.crates, 200, (c) => !c.opened, (c) => c.pos, makeCrateMesh, layer.crates);
 }
@@ -2382,7 +2395,6 @@ function updateHud(dt: number, phase: string, remaining: number): void {
   slowT -= dt;
   if (slowT <= 0) {
     slowT = 0.25;
-    if (bagOpen) updateCraft();
     if (mapOpen) drawMap();
   }
 }
