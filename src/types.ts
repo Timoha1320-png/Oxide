@@ -10,6 +10,8 @@ export interface Vec3 {
   y: number;
   z: number;
 }
+export type EntityId = number;
+export type Phase = 'day' | 'night';
 
 // ───────────── Константы мира ─────────────
 export const WORLD = {
@@ -40,13 +42,6 @@ export const COLORS = {
   BEACH: 0xf2e3a0,
   ROAD: 0xc68642,
 } as const;
-
-export const INVENTORY = {
-  HOTBAR_SLOTS: 6,
-  BACKPACK_SLOTS: 10,
-  ARMOR_SLOTS: 2,
-  START_ITEMS: [{ id: 'cobblestone', count: 1 }] as { id: ItemId; count: number }[],
-};
 
 export const PLAYER = {
   WALK_SPEED: 5.4,
@@ -109,6 +104,13 @@ export interface ItemStack {
   /** прочность (только для предметов из HP_ITEMS, например дверей) */
   hp?: number;
 }
+
+export const INVENTORY = {
+  HOTBAR_SLOTS: 6,
+  BACKPACK_SLOTS: 10,
+  ARMOR_SLOTS: 2,
+  START_ITEMS: [{ id: 'cobblestone', count: 1 }] as ItemStack[],
+};
 
 export const ADMIN_KEYS = ['admin1', 'admin2'] as const;
 export const HP_ITEMS: readonly ItemId[] = ['door_wood', 'door_iron', 'door_mvk'];
@@ -199,24 +201,24 @@ export function canMerge(a: ItemStack | null | undefined, b: ItemStack | null | 
 }
 
 // ───────────── Инвентарь / игрок ─────────────
-export type ArmorSlot = 'helmet' | 'chest';
-export type ArmorSlots = Record<ArmorSlot, ItemId | null>;
+export type ArmorSlot = 'head' | 'body';
 
 export interface Inventory {
   hotbar: (ItemStack | null)[];
   backpack: (ItemStack | null)[];
+  armor: Record<ArmorSlot, ItemId | null>;
   selected: number;
 }
 
 export interface LootBag {
-  id: number;
+  id: EntityId;
   pos: Vec3;
   items: ItemStack[];
   ttl: number;
 }
 
 export interface PlayerState {
-  id: number;
+  id: EntityId;
   name: string;
   pos: Vec3;
   yaw: number;
@@ -224,16 +226,18 @@ export interface PlayerState {
   hp: number;
   alive: boolean;
   inventory: Inventory;
-  armor: ArmorSlots;
+  armor: Record<ArmorSlot, ItemId | null>;
   learned?: ItemId[];
   isAdmin?: boolean;
 }
 
 // ───────────── Мир: POI, дороги, бочки, ящики ─────────────
+export type PoiKind = 'town' | 'gas_station' | 'lumberjack' | 'military' | 'camp';
+
 export interface Poi {
-  id: number;
+  id: EntityId;
   name: string;
-  kind: string;
+  kind: PoiKind;
   pos: Vec2;
   flatRadius: number;
   safeZone: boolean;
@@ -247,7 +251,7 @@ export interface RoadSegment {
 }
 
 export interface Barrel {
-  id: number;
+  id: EntityId;
   pos: Vec3;
   hp: number;
   alive: boolean;
@@ -257,7 +261,7 @@ export interface Barrel {
 export type CrateTier = 'normal' | 'red' | 'military';
 
 export interface Crate {
-  id: number;
+  id: EntityId;
   pos: Vec3;
   tier: CrateTier;
   items: ItemStack[];
@@ -293,7 +297,7 @@ export const NODE_DROP: Record<NodeKind, ItemId> = {
 };
 
 export interface ResourceNode {
-  id: number;
+  id: EntityId;
   kind: NodeKind;
   pos: Vec2;
   hp: number;
@@ -328,7 +332,7 @@ export const GATHER_YIELD: Record<GatherToolId, Record<NodeKind, number>> = {
   iron_pickaxe: { tree: 0, cloth: 0, stone: 18, iron_ore: 10, mvk_ore: 5 },
 };
 
-// ───────────── Печь, крафт, обучение ─────────────
+// ───────────── Печь ─────────────
 export const FURNACE = {
   SLOTS: 6,
   FUEL_ITEM: 'wood' as ItemId,
@@ -344,8 +348,8 @@ export const SMELT_RECIPES: { input: ItemId; output: ItemId; time: number; fuel:
 ];
 
 export interface FurnaceState {
-  id: number;
-  ownerId: number;
+  id: EntityId;
+  ownerId: EntityId;
   pos: Vec3;
   gx: number;
   gz: number;
@@ -358,45 +362,40 @@ export interface FurnaceState {
   on: boolean;
 }
 
+// ───────────── Крафт и обучение ─────────────
 export interface CraftRecipe {
-  id: ItemId;
-  count: number;
+  result: ItemId;
+  resultCount: number;
   cost: Cost;
-  requires?: ItemId;
+  needsWorkbench: boolean;
 }
 
 export const CRAFT_RECIPES: CraftRecipe[] = [
-  { id: 'stone_axe', count: 1, cost: { wood: 50, stone: 30 } },
-  { id: 'stone_pickaxe', count: 1, cost: { wood: 50, stone: 30 } },
-  { id: 'iron_axe', count: 1, cost: { wood: 50, iron_ingot: 15 }, requires: 'iron_axe' },
-  { id: 'iron_pickaxe', count: 1, cost: { wood: 50, iron_ingot: 15 }, requires: 'iron_pickaxe' },
-  { id: 'mallet', count: 1, cost: { wood: 100, stone: 20 } },
-  { id: 'bow', count: 1, cost: { wood: 80, cloth: 20 } },
-  { id: 'arrow', count: 10, cost: { wood: 20, stone: 5 } },
-  { id: 'leather_helmet', count: 1, cost: { leather: 15, cloth: 10 } },
-  { id: 'leather_chest', count: 1, cost: { leather: 30, cloth: 20 } },
-  { id: 'iron_helmet', count: 1, cost: { iron_ingot: 20, leather: 5 }, requires: 'iron_helmet' },
-  { id: 'iron_chest', count: 1, cost: { iron_ingot: 40, leather: 10 }, requires: 'iron_chest' },
-  { id: 'door_wood', count: 1, cost: { wood: 300 } },
-  { id: 'door_iron', count: 1, cost: { iron_ingot: 20, wood: 100 }, requires: 'door_iron' },
-  { id: 'door_mvk', count: 1, cost: { mvk_ingot: 20, iron_ingot: 20 }, requires: 'door_mvk' },
-  { id: 'furnace', count: 1, cost: { stone: 200, wood: 100 } },
-  { id: 'storage_box', count: 1, cost: { wood: 200 } },
-  { id: 'tc', count: 1, cost: { wood: 500, stone: 100 } },
+  { result: 'stone_axe', resultCount: 1, cost: { wood: 50, stone: 30 }, needsWorkbench: false },
+  { result: 'bow', resultCount: 1, cost: { wood: 80, cloth: 20 }, needsWorkbench: false },
+  { result: 'arrow', resultCount: 10, cost: { wood: 20, stone: 5 }, needsWorkbench: false },
+  { result: 'leather_helmet', resultCount: 1, cost: { leather: 15, cloth: 10 }, needsWorkbench: false },
+  { result: 'leather_chest', resultCount: 1, cost: { leather: 30, cloth: 20 }, needsWorkbench: false },
+  { result: 'door_wood', resultCount: 1, cost: { wood: 300 }, needsWorkbench: false },
+  { result: 'furnace', resultCount: 1, cost: { stone: 200, wood: 100 }, needsWorkbench: false },
+  { result: 'storage_box', resultCount: 1, cost: { wood: 200 }, needsWorkbench: false },
+  { result: 'tc', resultCount: 1, cost: { wood: 500, stone: 100 }, needsWorkbench: false },
 ];
 
 export interface LearnRecipe {
-  id: ItemId;
-  cost: Cost;
+  item: ItemId;
+  scrapCost: number;
+  craftCost: Cost;
+  craftCount: number;
 }
 
 export const LEARN_RECIPES: LearnRecipe[] = [
-  { id: 'iron_axe', cost: { scrap: 50 } },
-  { id: 'iron_pickaxe', cost: { scrap: 50 } },
-  { id: 'iron_helmet', cost: { scrap: 75 } },
-  { id: 'iron_chest', cost: { scrap: 100 } },
-  { id: 'door_iron', cost: { scrap: 75 } },
-  { id: 'door_mvk', cost: { scrap: 150 } },
+  { item: 'iron_axe', scrapCost: 50, craftCost: { wood: 50, iron_ingot: 15 }, craftCount: 1 },
+  { item: 'iron_pickaxe', scrapCost: 50, craftCost: { wood: 50, iron_ingot: 15 }, craftCount: 1 },
+  { item: 'iron_helmet', scrapCost: 75, craftCost: { iron_ingot: 20, leather: 5 }, craftCount: 1 },
+  { item: 'iron_chest', scrapCost: 100, craftCost: { iron_ingot: 40, leather: 10 }, craftCount: 1 },
+  { item: 'door_iron', scrapCost: 75, craftCost: { iron_ingot: 20, wood: 100 }, craftCount: 1 },
+  { item: 'door_mvk', scrapCost: 150, craftCost: { mvk_ingot: 20, iron_ingot: 20 }, craftCount: 1 },
 ];
 
 // ───────────── Постройки ─────────────
@@ -414,7 +413,7 @@ export const BUILD_COST_WOOD: Record<BuildKind, number> = {
 
 /** HP по грейдам [wood, stone, iron, mvk]. */
 export const BUILD_HP: Record<Exclude<BuildKind, 'stairs'>, number[]> = {
-  foundation: [200, 400, 750, 1200],
+  foundation: [250, 500, 1000, 1750],
   wall: [200, 400, 750, 1200],
   doorway: [200, 400, 750, 1200],
   roof: [200, 400, 750, 1200],
@@ -455,33 +454,33 @@ export const DOOR_ITEM: Record<DoorGrade, ItemId> = {
 };
 
 export interface BuildPiece {
-  id: number;
+  id: EntityId;
   kind: BuildKind;
   gx: number;
   gz: number;
   level: number;
   rot: number;
   grade: BuildGrade;
-  ownerId: number;
+  ownerId: EntityId;
   hp: number;
   maxHp: number;
 }
 
 export interface DoorState {
-  id: number;
-  pieceId: number;
+  id: EntityId;
+  pieceId: EntityId;
   tier: DoorGrade;
   grade: DoorGrade;
   hp: number;
   maxHp: number;
   open: boolean;
   locked: boolean;
-  ownerId: number;
+  ownerId: EntityId;
 }
 
 export interface DoorPublic {
-  id: number;
-  pieceId: number;
+  id: EntityId;
+  pieceId: EntityId;
   tier: DoorGrade;
   hp: number;
   maxHp: number;
@@ -502,19 +501,19 @@ export function toDoorPublic(d: DoorState): DoorPublic {
 }
 
 export interface TcState {
-  id: number;
-  ownerId: number;
+  id: EntityId;
+  ownerId: EntityId;
   pos: Vec3;
   gx: number;
   gz: number;
   level: number;
-  authorized: number[];
+  authorized: EntityId[];
   slots: (ItemStack | null)[];
 }
 
 export interface StorageBoxState {
-  id: number;
-  ownerId: number;
+  id: EntityId;
+  ownerId: EntityId;
   pos: Vec3;
   gx: number;
   gz: number;
@@ -527,16 +526,16 @@ export type ArmorTier = 'none' | 'leather' | 'iron';
 export type HitZone = 'head' | 'body';
 export type WeaponId = 'melee' | 'bow' | 'revolver' | 'ak' | 'rifle' | 'launcher';
 
-/** GUN_DAMAGE[weapon][tier] = [голова, тело]. Значения none/leather — подстановка. */
+/** GUN_DAMAGE[weapon][tier] = [голова, тело]. */
 export const GUN_DAMAGE: Record<'ak' | 'rifle', Record<ArmorTier, [number, number]>> = {
   ak: {
-    none: [40, 30],
-    leather: [35, 25],
+    none: [50, 35],
+    leather: [40, 30],
     iron: [30, 20],
   },
   rifle: {
-    none: [75, 50],
-    leather: [62, 42],
+    none: [100, 65],
+    leather: [75, 45],
     iron: [50, 35],
   },
 };
@@ -580,12 +579,12 @@ export const BOAR = {
 
 export interface DamageSource {
   kind: 'player' | 'bot' | 'boar' | 'explosion';
-  id: number;
+  id: EntityId;
 }
 
 export interface DamageEvent {
   kind: 'player' | 'bot' | 'boar';
-  id: number;
+  id: EntityId;
   amount: number;
   source: DamageSource;
   zone?: HitZone;
@@ -593,19 +592,21 @@ export interface DamageEvent {
 }
 
 export interface Projectile {
-  id: number;
+  id: EntityId;
   kind: 'arrow' | 'rocket';
   pos: Vec3;
   vel: Vec3;
-  ownerId: number;
+  ownerId: EntityId;
   ttl: number;
 }
 
+/** armor: { head, body } (id предметов); ключи helmet/chest тоже понимаются для совместимости. */
 export function armorTierForZone(
-  armor: Partial<Record<ArmorSlot, string | null>> | null | undefined,
+  armor: Partial<Record<string, string | null>> | null | undefined,
   zone: HitZone,
 ): ArmorTier {
-  const id = armor ? (zone === 'head' ? armor.helmet : armor.chest) : null;
+  if (!armor) return 'none';
+  const id = zone === 'head' ? (armor.head ?? armor.helmet) : (armor.body ?? armor.chest);
   if (!id) return 'none';
   if (id.startsWith('iron')) return 'iron';
   if (id.startsWith('leather')) return 'leather';
@@ -617,39 +618,39 @@ export type BotMode = 'idle' | 'wander' | 'chase' | 'attack' | 'return' | 'loot'
 
 export interface BotState {
   mode: BotMode;
-  targetId: number | null;
+  targetId: EntityId | null;
   home: Vec2;
   timer: number;
   aggro: number;
 }
 
 export interface BotEntity {
-  id: number;
+  id: EntityId;
   name: string;
   pos: Vec3;
   yaw: number;
   hp: number;
   alive: boolean;
-  armor: ArmorSlots;
+  armor: Record<ArmorSlot, ItemId | null>;
   inventory: Inventory;
   state: BotState;
   respawnIn?: number;
 }
 
 export interface BoarEntity {
-  id: number;
+  id: EntityId;
   pos: Vec3;
   yaw: number;
   hp: number;
   alive: boolean;
   home: Vec2;
-  targetId: number | null;
+  targetId: EntityId | null;
   attackCd: number;
   respawnIn?: number;
 }
 
 export interface Carcass {
-  id: number;
+  id: EntityId;
   pos: Vec3;
   clothLeft: number;
   leatherLeft: number;
@@ -660,7 +661,7 @@ export interface Carcass {
 export type AdminCommand = 'admin' | 'tp' | 'tphere' | 'give' | 'fly';
 
 export interface ChatMessage {
-  id: number;
+  id: EntityId;
   from: string;
   text: string;
   time: number;
@@ -675,7 +676,7 @@ export function isCommandLine(text: string): boolean {
 export interface SlotRef {
   area: 'hotbar' | 'backpack' | 'armor' | 'tc' | 'storage' | 'furnace' | 'bag';
   index: number;
-  containerId?: number;
+  containerId?: EntityId;
 }
 
 export type ClientMsg =
@@ -684,8 +685,8 @@ export type ClientMsg =
   | { t: 'select'; slot: number }
   | { t: 'swap'; from: SlotRef; to: SlotRef }
   | { t: 'place'; kind: BuildKind; gx: number; gz: number; level: number; rot: number }
-  | { t: 'upgrade'; pieceId: number; grade: BuildGrade }
-  | { t: 'door'; doorId: number; action: 'open' | 'close' | 'lock' | 'unlock' | 'remove' }
+  | { t: 'upgrade'; pieceId: EntityId; grade: BuildGrade }
+  | { t: 'door'; doorId: EntityId; action: 'open' | 'close' | 'lock' | 'unlock' | 'remove' }
   | { t: 'chat'; text: string };
 
 export type ServerMsg =
@@ -725,12 +726,12 @@ export interface WorldSnapshot {
   pieces: BuildPiece[];
   doors: DoorPublic[];
   bags: LootBag[];
-  nodes: { id: number; alive: boolean }[];
+  nodes: { id: EntityId; alive: boolean }[];
 }
 
 // ───────────── Сутки ─────────────
 export function dayPhaseAt(t: number): {
-  phase: 'day' | 'night';
+  phase: Phase;
   light: number;
   remaining: number;
 } {
