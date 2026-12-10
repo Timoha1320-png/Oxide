@@ -376,7 +376,8 @@ military: [
 ],
 };
 const CRATE_ITEM_COUNT: Record<CrateTier, [number, number]> = {
-normal:, red:, military:,
+  normal:, red:, military:,
+
 };
 function rollCrateSlots(tier: CrateTier, rng: () => number): (ItemStack | null)[] {
 const slots = new Array<ItemStack | null>(WORLD.CRATE_MAX_ITEMS).fill(null);
