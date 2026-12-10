@@ -2911,3 +2911,39 @@ zoneR.addEventListener(
   },
   true,
 );
+const GRASS_N = 260;
+const grassGeo = new THREE.PlaneGeometry(0.18, 0.34);
+grassGeo.translate(0, 0.17, 0);
+const grassMat = new THREE.MeshLambertMaterial({ color: 0x4f7a38, side: THREE.DoubleSide });
+const grass = new THREE.InstancedMesh(grassGeo, grassMat, GRASS_N);
+grass.frustumCulled = false;
+scene.add(grass);
+
+const grassOff = Array.from({ length: GRASS_N }, (_, i) => {
+  const a = i * 2.39996;
+  const r = 2 + Math.sqrt(i / GRASS_N) * 26;
+  return { x: Math.cos(a) * r, z: Math.sin(a) * r, ry: (i * 1.7) % Math.PI };
+});
+const grassDummy = new THREE.Object3D();
+let lastGrassX = 1e9;
+let lastGrassZ = 1e9;
+
+const tickGrass = (): void => {
+  requestAnimationFrame(tickGrass);
+  if (Math.hypot(player.pos.x - lastGrassX, player.pos.z - lastGrassZ) < 2.5) return;
+  lastGrassX = player.pos.x;
+  lastGrassZ = player.pos.z;
+  for (let i = 0; i < GRASS_N; i++) {
+    const o = grassOff[i]!;
+    const gx = player.pos.x + o.x;
+    const gz = player.pos.z + o.z;
+    const gy = getHeight(gx, gz);
+    grassDummy.position.set(gx, gy, gz);
+    grassDummy.rotation.set(0, o.ry, 0);
+    grassDummy.scale.setScalar(gy < 2.2 ? 0.001 : 1);
+    grassDummy.updateMatrix();
+    grass.setMatrixAt(i, grassDummy.matrix);
+  }
+  grass.instanceMatrix.needsUpdate = true;
+};
+requestAnimationFrame(tickGrass);
