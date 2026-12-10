@@ -2854,7 +2854,7 @@ const kickRecoil = (): void => {
   for (const s of [...player.inventory.hotbar, ...player.inventory.backpack]) {
     if (s?.id === 'ammo') ammo += s.count;
   }
-  const held = player.inventory.hotbar[player.selected]?.id;
+    const held = player.inventory.hotbar[player.inventory.selected]?.id;
   const gun = held === 'revolver' || held === 'ak' || held === 'rifle';
   if (prevAmmo >= 0 && ammo < prevAmmo && gun) {
     const inAds = camera.fov < 60;
