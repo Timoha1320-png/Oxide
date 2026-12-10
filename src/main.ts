@@ -2652,14 +2652,18 @@ const syncBotWeapons = (): void => {
 requestAnimationFrame(syncBotWeapons);
 camera.rotation.order = 'YXZ';
 let prevPitch = camera.rotation.x;
+let prevYaw = camera.rotation.y;
 const dampRecoil = (): void => {
   requestAnimationFrame(dampRecoil);
-  const d = camera.rotation.x - prevPitch;
-  if (d > 0.015 && d < 0.25) camera.rotation.x = prevPitch + d * 0.35;
+  const dp = camera.rotation.x - prevPitch;
+  const dy = camera.rotation.y - prevYaw;
+  const k = typeof adsOn !== 'undefined' && adsOn ? 0.14 : 0.22;
+  if (dp > 0.004 && dp < 0.25) camera.rotation.x = prevPitch + dp * k;
+  if (Math.abs(dy) > 0.003 && Math.abs(dy) < 0.08) camera.rotation.y = prevYaw + dy * 0.35;
   prevPitch = camera.rotation.x;
+  prevYaw = camera.rotation.y;
 };
 requestAnimationFrame(dampRecoil);
-
 type BagPoint = { id: number; x: number; z: number; cdUntil: number };
 const sleepBags: BagPoint[] = [];
 let lastDeath: { x: number; z: number } | null = null;
