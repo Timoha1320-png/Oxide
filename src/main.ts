@@ -2455,3 +2455,24 @@ function frame(now: number): void {
   renderer.render(scene, camera);
 }
 requestAnimationFrame(frame);
+for (const [id, fn] of [
+  ['bBag', () => setBag(!bagOpen)],
+  ['bMap', () => setMap(!mapOpen)],
+  ['bChat', () => setChat(!chatOpen)],
+  ['bBuild', () => setBuild(!bs.on)],
+  ['bResp', respawn],
+] as const) {
+  const old = $(id);
+  const btn = old.cloneNode(true) as HTMLElement;
+  old.replaceWith(btn);
+  btn.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    e.preventDefault();
+    fn();
+  });
+}
+document.querySelectorAll<HTMLElement>('.drawer').forEach((d) => {
+  d.style.position = 'fixed';
+  d.style.zIndex = '30';
+  d.style.touchAction = 'pan-y';
+});
