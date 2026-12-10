@@ -1725,7 +1725,7 @@ $('bSprint').addEventListener('click', () => {
   $('bSprint').classList.toggle('on', ctl.sprint);
   $('bSprint').textContent = `Спринт: ${ctl.sprint ? 'вкл' : 'выкл'}`;
 });
-$('bResp').addEventListener('click', respawn);
+$('bResp').addEventListener('click', () => respawn());
 
 window.addEventListener('keydown', (e) => {
   if (chatOpen) return;
