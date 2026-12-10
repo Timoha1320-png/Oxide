@@ -2482,3 +2482,10 @@ window.addEventListener('pointerdown', (e) => {
   const t = (e.target as HTMLElement | null)?.closest('button');
   if (t) toast('TAP: ' + t.id);
 }, true);
+const showDrawer = (id: string, open: boolean, side: 'left' | 'right'): void => {
+  const el = $(id);
+  el.style.transform = 'none';
+  el.style[side] = open ? '0px' : '-110vw';
+};
+$('bBag').addEventListener('pointerdown', () => showDrawer('dBag', bagOpen, 'left'));
+$('bMap').addEventListener('pointerdown', () => showDrawer('dMap', mapOpen, 'right'));
