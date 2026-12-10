@@ -2650,12 +2650,13 @@ const syncBotWeapons = (): void => {
   }
 };
 requestAnimationFrame(syncBotWeapons);
-let prevPitch = ctl.pitch;
+camera.rotation.order = 'YXZ';
+let prevPitch = camera.rotation.x;
 const dampRecoil = (): void => {
   requestAnimationFrame(dampRecoil);
-  const d = ctl.pitch - prevPitch;
-  if (d > 0.015 && d < 0.25) ctl.pitch = prevPitch + d * 0.35;
-  prevPitch = ctl.pitch;
+  const d = camera.rotation.x - prevPitch;
+  if (d > 0.015 && d < 0.25) camera.rotation.x = prevPitch + d * 0.35;
+  prevPitch = camera.rotation.x;
 };
 requestAnimationFrame(dampRecoil);
 
