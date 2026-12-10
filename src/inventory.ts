@@ -1,5 +1,4 @@
-// src/inventory.ts — инвентарь, крафт/изучение, мешки лута, печка, контейнеры (чистая логика, без THREE)
-
+// src/inventory.ts — инвентарь, контейнеры, печи, мешки с лутом, крафт и обучение
 import {
   BUILD,
   CRAFT_RECIPES,
@@ -7,6 +6,7 @@ import {
   DOOR_ITEM,
   FURNACE,
   INVENTORY,
+  ITEM_NAME_RU,
   LEARN_RECIPES,
   SMELT_RECIPES,
   STACK_SIZE,
@@ -14,9 +14,7 @@ import {
   canMerge,
   isHpItem,
   type ArmorSlot,
-  type Carcass,
   type Cost,
-  type DoorGrade,
   type EntityId,
   type FurnaceState,
   type Inventory,
@@ -28,133 +26,72 @@ import {
   type StorageBoxState,
   type TcState,
   type Vec3,
+  type WorldState,
 } from './types';
 
-// ───────────── Константы и общие типы ─────────────
-export type Slots = (ItemStack | null)[];
+// ───────────── Типы ─────────────
+export type ActionResult = { ok: boolean; msg?: string };
 
-/** Радиус, в котором выброшенные предметы сливаются в ближайший мешок. */
-export const BAG_MERGE_RADIUS = 2.5;
-/** Радиус, в котором игрок может подобрать мешок. */
-export const BAG_PICKUP_RADIUS = 3.5;
+export type InventoryWorld = Pick<
+  WorldState,
+  'nextId' | 'bags' | 'tcs' | 'storages' | 'furnaces'
+>;
 
-export interface ActionResult {
-  ok: boolean;
-  reason?: string;
-}
-const ok = (): ActionResult => ({ ok: true });
-const fail = (reason: string): ActionResult => ({ ok: false, reason });
-
-/** Подмножество мира, нужное инвентарю. WorldState удовлетворяет ему структурно. */
-export interface InventoryWorld {
-  tcs: TcState[];
-  boxes: StorageBoxState[];
-  furnaces: FurnaceState[];
-  carcasses: Carcass[];
-  bags: LootBag[];
-  nextId: EntityId;
+/** Всё, что умеет носить инвентарь и умирать (игрок или бот). */
+interface InventoryOwner {
+  pos: Vec3;
+  inventory: Inventory;
+  armor: Record<ArmorSlot, ItemId | null>;
 }
 
-export const ARMOR_ORDER: readonly ArmorSlot[] = ['head', 'body']; // index 0 — голова, 1 — тело
-export const ARMOR_ITEMS: Record<ArmorSlot, readonly ItemId[]> = {
-  head: ['leather_helmet', 'iron_helmet'],
-  body: ['leather_chest', 'iron_chest'],
-};
+const INTERACT_RANGE = 8;
+const BAG_RANGE = 4;
+const ARMOR_SLOT_ORDER: readonly ArmorSlot[] = ['head', 'body'];
 
-const DOOR_GRADES: readonly DoorGrade[] = ['wood', 'iron', 'mvk'];
+const ok = (msg?: string): ActionResult => ({ ok: true, msg });
+const fail = (msg: string): ActionResult => ({ ok: false, msg });
 
-// ───────────── Стаки ─────────────
-export function cloneStack(s: ItemStack): ItemStack {
-  const c: ItemStack = { id: s.id, count: s.count };
-  if (s.hp !== undefined) c.hp = s.hp;
-  return c;
+function dist3(a: Vec3, b: Vec3): number {
+  const dx = a.x - b.x;
+  const dy = a.y - b.y;
+  const dz = a.z - b.z;
+  return Math.sqrt(dx * dx + dy * dy + dz * dz);
 }
 
-function defaultDoorHp(id: ItemId): number {
-  for (const g of DOOR_GRADES) {
+function nameOf(id: ItemId): string {
+  return ITEM_NAME_RU[id] ?? id;
+}
+
+function defaultHp(id: ItemId): number | undefined {
+  const grades = ['wood', 'iron', 'mvk'] as const;
+  for (const g of grades) {
     if (DOOR_ITEM[g] === id) return DOOR_HP[g];
   }
-  return 1;
+  return undefined;
 }
 
-/** Создаёт стак; для дверей hp задаётся (по умолчанию — полное hp грейда). */
-export function makeStack(id: ItemId, count = 1, hp?: number): ItemStack {
-  const s: ItemStack = { id, count: Math.max(0, Math.floor(count)) };
-  if (isHpItem(id)) s.hp = hp ?? defaultDoorHp(id);
+function armorSlotOf(id: ItemId): ArmorSlot | null {
+  if (id === 'leather_helmet' || id === 'iron_helmet') return 'head';
+  if (id === 'leather_chest' || id === 'iron_chest') return 'body';
+  return null;
+}
+
+// ───────────── Стеки и инвентарь ─────────────
+export function makeStack(id: ItemId, count: number, hp?: number): ItemStack {
+  const s: ItemStack = { id, count };
+  if (isHpItem(id)) {
+    const h = hp ?? defaultHp(id);
+    if (h !== undefined) s.hp = h;
+  } else if (hp !== undefined) {
+    s.hp = hp;
+  }
   return s;
 }
 
-export function emptySlots(n: number): Slots {
-  const a: Slots = [];
-  for (let i = 0; i < n; i++) a.push(null);
-  return a;
+function emptySlots(n: number): (ItemStack | null)[] {
+  return Array.from({ length: n }, () => null);
 }
 
-function cloneSlots(slots: Slots): Slots {
-  return slots.map((s) => (s ? cloneStack(s) : null));
-}
-
-export function stacksOf(slots: Slots): ItemStack[] {
-  const out: ItemStack[] = [];
-  for (const s of slots) if (s && s.count > 0) out.push(cloneStack(s));
-  return out;
-}
-
-/**
- * Кладёт стак в набор областей: сначала доливает в существующие (только mergeable),
- * затем занимает пустые слоты. Предметы с hp не сливаются и сохраняют hp.
- * Возвращает остаток, который не влез (или null).
- */
-function addToAreas(areas: Slots[], stack: ItemStack): ItemStack | null {
-  let left = Math.floor(stack.count);
-  if (left <= 0) return null;
-  const max = STACK_SIZE[stack.id];
-
-  if (canMerge(stack, stack)) {
-    for (const area of areas) {
-      for (let i = 0; i < area.length; i++) {
-        const s = area[i];
-        if (s && s.id === stack.id && canMerge(s, stack) && s.count < max) {
-          const add = Math.min(max - s.count, left);
-          s.count += add;
-          left -= add;
-          if (left <= 0) return null;
-        }
-      }
-    }
-  }
-
-  for (const area of areas) {
-    for (let i = 0; i < area.length; i++) {
-      if (!area[i]) {
-        const put = Math.min(max, left);
-        const n = cloneStack(stack);
-        n.count = put;
-        area[i] = n;
-        left -= put;
-        if (left <= 0) return null;
-      }
-    }
-  }
-
-  const rest = cloneStack(stack);
-  rest.count = left;
-  return rest;
-}
-
-export function addToSlots(slots: Slots, stack: ItemStack): ItemStack | null {
-  return addToAreas([slots], stack);
-}
-
-function fitsAll(areas: Slots[], stacks: ItemStack[]): boolean {
-  const sim = areas.map(cloneSlots);
-  for (const st of stacks) {
-    if (addToAreas(sim, st) !== null) return false;
-  }
-  return true;
-}
-
-// ───────────── Инвентарь игрока ─────────────
 export function createInventory(): Inventory {
   const inv: Inventory = {
     hotbar: emptySlots(INVENTORY.HOTBAR_SLOTS),
@@ -163,101 +100,142 @@ export function createInventory(): Inventory {
     selected: 0,
   };
   for (const it of INVENTORY.START_ITEMS) {
-    addItem(inv, makeStack(it.id, it.count, it.hp));
+    addItem(inv, it.id, it.count, it.hp);
   }
   return inv;
 }
 
-/** Респавн: инвентарь сбрасывается до ровно 1 булыжника. learned не трогаем. */
-export function respawnInventory(player: PlayerState): void {
-  player.inventory = createInventory();
+/** Новый инвентарь после смерти (стартовый набор). */
+export function respawnInventory(): Inventory {
+  return createInventory();
 }
 
-function invAreas(inv: Inventory): Slots[] {
-  return [inv.hotbar, inv.backpack];
+/** Добавляет предмет. Возвращает остаток, который не поместился. */
+export function addItem(inv: Inventory, id: ItemId, count: number, hp?: number): number {
+  let left = Math.floor(count);
+  if (!(left > 0)) return 0;
+  const max = isHpItem(id) ? 1 : (STACK_SIZE[id] ?? 1);
+  const slots = [...inv.hotbar, ...inv.backpack];
+
+  // 1) доливаем в существующие стаки
+  if (!isHpItem(id) && hp === undefined) {
+    for (const slot of slots) {
+      if (left <= 0) break;
+      if (!slot || slot.id !== id) continue;
+      if (!canMerge(slot, { id, count: left })) continue;
+      const add = Math.min(max - slot.count, left);
+      if (add <= 0) continue;
+      slot.count += add;
+      left -= add;
+    }
+  }
+
+  // 2) в пустые слоты (хотбар, затем рюкзак)
+  const fillEmpty = (arr: (ItemStack | null)[]): void => {
+    for (let i = 0; i < arr.length && left > 0; i++) {
+      if (arr[i]) continue;
+      const n = Math.min(max, left);
+      arr[i] = makeStack(id, n, hp);
+      left -= n;
+    }
+  };
+  fillEmpty(inv.hotbar);
+  fillEmpty(inv.backpack);
+  return left;
 }
 
-/** Добавить в хотбар/рюкзак. Возвращает остаток (не влезло) или null. */
-export function addItem(inv: Inventory, stack: ItemStack): ItemStack | null {
-  return addToAreas(invAreas(inv), stack);
+function createBag(world: InventoryWorld, pos: Vec3, items: ItemStack[]): LootBag {
+  const bag: LootBag = {
+    id: world.nextId++,
+    pos: { x: pos.x, y: pos.y, z: pos.z },
+    items,
+    ttl: WORLD.BAG_TTL,
+  };
+  world.bags.push(bag);
+  return bag;
 }
 
-export function canFitItems(inv: Inventory, stacks: ItemStack[]): boolean {
-  return fitsAll(invAreas(inv), stacks);
-}
-
-/** Добавить; остаток выбрасывается мешком под ногами игрока. */
+/** Добавляет предмет, остаток выбрасывает мешком на pos. Возвращает число выброшенных. */
 export function addItemOrDrop(
   world: InventoryWorld,
-  player: PlayerState,
-  stack: ItemStack,
-): LootBag | null {
-  const left = addItem(player.inventory, stack);
-  if (!left) return null;
-  return dropStacks(world, player.pos, [left]);
+  inv: Inventory,
+  pos: Vec3,
+  id: ItemId,
+  count: number,
+  hp?: number,
+): number {
+  const left = addItem(inv, id, count, hp);
+  if (left > 0) {
+    const stacks: ItemStack[] = [];
+    if (isHpItem(id)) {
+      for (let i = 0; i < left; i++) stacks.push(makeStack(id, 1, hp));
+    } else {
+      stacks.push(makeStack(id, left, hp));
+    }
+    dropStacks(world, pos, stacks);
+  }
+  return left;
 }
 
-/** Админская выдача (/give). */
+/** Выдача предмета игроку (админ-команда /give и т.п.). */
 export function giveItem(
   world: InventoryWorld,
   player: PlayerState,
   id: ItemId,
   count: number,
-): LootBag | null {
+): ActionResult {
+  if (STACK_SIZE[id] === undefined) return fail('Неизвестный предмет');
   const n = Math.floor(count);
-  if (!(n > 0)) return null;
-  return addItemOrDrop(world, player, makeStack(id, n));
+  if (!(n > 0)) return fail('Неверное количество');
+  const dropped = addItemOrDrop(world, player.inventory, player.pos, id, n);
+  return ok(
+    dropped > 0
+      ? `Выдано: ${nameOf(id)} x${n} (${dropped} упало на землю)`
+      : `Выдано: ${nameOf(id)} x${n}`,
+  );
 }
 
 export function countItem(inv: Inventory, id: ItemId): number {
   let total = 0;
-  for (const area of invAreas(inv)) {
-    for (const s of area) if (s && s.id === id) total += s.count;
-  }
+  for (const s of inv.hotbar) if (s && s.id === id) total += s.count;
+  for (const s of inv.backpack) if (s && s.id === id) total += s.count;
   return total;
 }
 
-/** Списать всё-или-ничего. Сначала рюкзак, потом хотбар. */
+/** Забирает ровно count предметов; если не хватает — ничего не меняет и возвращает false. */
 export function removeItem(inv: Inventory, id: ItemId, count: number): boolean {
-  const need = Math.floor(count);
-  if (need <= 0) return true;
+  let need = Math.floor(count);
+  if (!(need > 0)) return true;
   if (countItem(inv, id) < need) return false;
-  let left = need;
-  for (const area of [inv.backpack, inv.hotbar]) {
-    for (let i = 0; i < area.length; i++) {
-      const s = area[i];
-      if (s && s.id === id) {
-        const t = Math.min(s.count, left);
-        s.count -= t;
-        left -= t;
-        if (s.count <= 0) area[i] = null;
-        if (left <= 0) return true;
-      }
+  const take = (arr: (ItemStack | null)[]): void => {
+    for (let i = arr.length - 1; i >= 0 && need > 0; i--) {
+      const s = arr[i];
+      if (!s || s.id !== id) continue;
+      const n = Math.min(s.count, need);
+      s.count -= n;
+      need -= n;
+      if (s.count <= 0) arr[i] = null;
     }
-  }
-  return left <= 0;
-}
-
-function costEntries(cost: Cost): [ItemId, number][] {
-  const out: [ItemId, number][] = [];
-  for (const [k, v] of Object.entries(cost)) {
-    const n = v ?? 0;
-    if (n > 0) out.push([k as ItemId, n]);
-  }
-  return out;
+  };
+  take(inv.backpack);
+  take(inv.hotbar);
+  return need === 0;
 }
 
 export function hasCost(inv: Inventory, cost: Cost): boolean {
-  for (const [id, n] of costEntries(cost)) {
-    if (countItem(inv, id) < n) return false;
+  for (const k of Object.keys(cost) as ItemId[]) {
+    const need = cost[k] ?? 0;
+    if (need > 0 && countItem(inv, k) < need) return false;
   }
   return true;
 }
 
-/** Списать цену всё-или-ничего. */
 export function spendCost(inv: Inventory, cost: Cost): boolean {
   if (!hasCost(inv, cost)) return false;
-  for (const [id, n] of costEntries(cost)) removeItem(inv, id, n);
+  for (const k of Object.keys(cost) as ItemId[]) {
+    const need = cost[k] ?? 0;
+    if (need > 0) removeItem(inv, k, need);
+  }
   return true;
 }
 
@@ -271,470 +249,504 @@ export function getSelectedStack(inv: Inventory): ItemStack | null {
   return inv.hotbar[inv.selected] ?? null;
 }
 
-// ───────────── Контейнеры: TC и ящик ─────────────
-export function createTc(id: EntityId, pos: Vec3, ownerId: EntityId): TcState {
+// ───────────── Контейнеры ─────────────
+export function createTc(
+  id: EntityId,
+  ownerId: EntityId,
+  pos: Vec3,
+  gx: number,
+  gz: number,
+  level: number,
+): TcState {
   return {
     id,
-    pos: { ...pos },
     ownerId,
-    radius: BUILD.TC_RADIUS,
-    slots: emptySlots(BUILD.TC_SLOTS),
+    pos: { x: pos.x, y: pos.y, z: pos.z },
+    gx,
+    gz,
+    level,
     authorized: [ownerId],
+    slots: emptySlots(BUILD.TC_SLOTS),
   };
 }
 
-export function createStorageBox(id: EntityId, pos: Vec3): StorageBoxState {
-  return { id, pos: { ...pos }, slots: emptySlots(BUILD.STORAGE_SLOTS) };
+export function createStorageBox(
+  id: EntityId,
+  ownerId: EntityId,
+  pos: Vec3,
+  gx: number,
+  gz: number,
+  level: number,
+): StorageBoxState {
+  return {
+    id,
+    ownerId,
+    pos: { x: pos.x, y: pos.y, z: pos.z },
+    gx,
+    gz,
+    level,
+    slots: emptySlots(BUILD.STORAGE_SLOTS),
+  };
 }
 
-/** Доступ к слотам TC: владелец или допущенный. Дистанцию проверяет судья. */
 export function canAccessTc(tc: TcState, playerId: EntityId): boolean {
   return tc.ownerId === playerId || tc.authorized.includes(playerId);
 }
 
-/** Всё содержимое TC/ящика/печки — для выброса при сносе. */
-export function containerContents(c: TcState | StorageBoxState): ItemStack[] {
-  return stacksOf(c.slots);
+/** Содержимое печи как слоты: 0 — вход, 1 — топливо, 2 — выход. */
+export function furnaceContents(f: FurnaceState): (ItemStack | null)[] {
+  return [f.input, f.fuel, f.output];
 }
 
-export function furnaceContents(f: FurnaceState): ItemStack[] {
-  return [...stacksOf(f.raw), ...stacksOf(f.fuel), ...stacksOf(f.output)];
+export function containerContents(
+  world: InventoryWorld,
+  area: SlotRef['area'],
+  containerId: EntityId | undefined,
+): (ItemStack | null)[] | null {
+  if (containerId === undefined) return null;
+  switch (area) {
+    case 'tc':
+      return world.tcs.find((t) => t.id === containerId)?.slots ?? null;
+    case 'storage':
+      return world.storages.find((s) => s.id === containerId)?.slots ?? null;
+    case 'furnace': {
+      const f = world.furnaces.find((x) => x.id === containerId);
+      return f ? furnaceContents(f) : null;
+    }
+    case 'bag':
+      return world.bags.find((b) => b.id === containerId)?.items ?? null;
+    default:
+      return null;
+  }
 }
 
-// ───────────── Печка ─────────────
-export function createFurnace(id: EntityId, pos: Vec3): FurnaceState {
+// ───────────── Печь ─────────────
+export function createFurnace(
+  id: EntityId,
+  ownerId: EntityId,
+  pos: Vec3,
+  gx: number,
+  gz: number,
+  level: number,
+): FurnaceState {
   return {
     id,
-    pos: { ...pos },
-    raw: emptySlots(FURNACE.RAW_SLOTS),
-    fuel: emptySlots(FURNACE.FUEL_SLOTS),
-    output: emptySlots(FURNACE.OUTPUT_SLOTS),
-    smeltTimer: 0,
-    nextRawIndex: 0,
-    paused: false,
+    ownerId,
+    pos: { x: pos.x, y: pos.y, z: pos.z },
+    gx,
+    gz,
+    level,
+    input: null,
+    fuel: null,
+    output: null,
+    burnLeft: 0,
+    progress: 0,
+    on: false,
   };
 }
 
-/** Следующий слот сырья: чередование; если выбранный пуст/не плавится — берём другой. */
-function pickRawIndex(f: FurnaceState): number {
-  const first = f.nextRawIndex === 1 ? 1 : 0;
-  const order = [first, 1 - first];
-  for (const i of order) {
-    const s = f.raw[i];
-    if (s && s.count > 0 && SMELT_RECIPES[s.id] !== undefined) return i;
-  }
-  return -1;
-}
-
-function fuelCount(f: FurnaceState): number {
-  const s = f.fuel[0];
-  return s && s.id === 'wood' ? s.count : 0;
-}
-
-function furnaceOutputFits(f: FurnaceState, ingot: ItemId): boolean {
-  return fitsAll([f.output], [makeStack(ingot, 1), makeStack('coal', 1)]);
+function furnaceCanOutput(f: FurnaceState, out: ItemId): boolean {
+  if (!f.output) return true;
+  return f.output.id === out && f.output.count < (STACK_SIZE[out] ?? 1);
 }
 
 /**
- * За SMELT_INTERVAL с: 1 шт. сырья + 1 дерево -> 1 слиток + 1 уголь.
- * Если оба выхода не влезают — пауза без расхода (таймер и ресурсы стоят).
+ * Модель топлива: burnLeft — запас единиц топлива, одно дерево даёт FUEL_PER_WOOD.
+ * Цикл плавки списывает recipe.fuel при старте и длится recipe.time секунд.
  */
 export function tickFurnace(f: FurnaceState, dt: number): void {
-  let t = dt;
-  for (let guard = 0; guard < 10000; guard++) {
-    const idx = pickRawIndex(f);
-    if (idx < 0 || fuelCount(f) < 1) {
-      f.smeltTimer = 0;
-      f.paused = false;
+  if (!f.on || !(dt > 0)) return;
+  let left = dt;
+  let guard = 0;
+  while (left > 1e-9 && guard++ < 64) {
+    const input = f.input;
+    const rec = input ? SMELT_RECIPES.find((r) => r.input === input.id) : undefined;
+    if (!input || !rec) {
+      f.progress = 0;
+      f.on = false;
       return;
     }
-    const raw = f.raw[idx] as ItemStack;
-    const ingotId = SMELT_RECIPES[raw.id] as ItemId;
+    if (!furnaceCanOutput(f, rec.output)) {
+      f.on = false;
+      return;
+    }
 
-    if (!furnaceOutputFits(f, ingotId)) {
-f.paused = true;
-return;
+    if (f.progress <= 0) {
+      while (f.burnLeft < rec.fuel && f.fuel && f.fuel.id === FURNACE.FUEL_ITEM) {
+        f.fuel.count -= 1;
+        f.burnLeft += FURNACE.FUEL_PER_WOOD;
+        if (f.fuel.count <= 0) f.fuel = null;
+      }
+      if (f.burnLeft < rec.fuel) {
+        f.on = false;
+        return;
+      }
+      f.burnLeft -= rec.fuel;
+    }
+
+    const step = Math.min(left, rec.time - f.progress);
+    f.progress += step;
+    left -= step;
+
+    if (f.progress >= rec.time - 1e-9) {
+      input.count -= 1;
+      if (input.count <= 0) f.input = null;
+      if (f.output) f.output.count += 1;
+      else f.output = makeStack(rec.output, 1);
+      f.progress = 0;
+    }
+  }
 }
-f.paused = false;
-const need = FURNACE.SMELT_INTERVAL - f.smeltTimer;
-if (t < need - 1e-9) {
-f.smeltTimer += t;
-return;
-}
-t -= need;
-f.smeltTimer = 0;
-// расход
-raw.count -= 1;
-if (raw.count <= 0) f.raw[idx] = null;
-const fuel = f.fuel[0] as ItemStack;
-fuel.count -= 1;
-if (fuel.count <= 0) f.fuel[0] = null;
-// выход (влезание проверено выше)
-addToAreas([f.output], makeStack(ingotId, 1));
-addToAreas([f.output], makeStack('coal', 1));
-f.nextRawIndex = idx === 0 ? 1 : 0;
-}
-}
+
 export function tickFurnaces(world: InventoryWorld, dt: number): void {
-for (const f of world.furnaces) tickFurnace(f, dt);
+  for (const f of world.furnaces) tickFurnace(f, dt);
 }
-// ───────────── Доступ к слотам по SlotRef ─────────────
-interface SlotHandle {
-get(): ItemStack | null;
-set(s: ItemStack | null): void;
-accepts(s: ItemStack): boolean;
-canInsert: boolean;
+
+// ───────────── Перемещение предметов ─────────────
+interface SlotAccess {
+  get(): ItemStack | null;
+  set(s: ItemStack | null): void;
+  accepts(s: ItemStack): boolean;
 }
-const acceptAny = (): boolean => true;
-const acceptNone = (): boolean => false;
-function arrayHandle(
-arr: Slots,
-index: number,
-accepts: (s: ItemStack) => boolean = acceptAny,
-canInsert = true,
-): SlotHandle | null {
-if (!Number.isInteger(index) || index < 0 || index >= arr.length) return null;
-return {
-get: () => arr[index] ?? null,
-set: (s) => {
-arr[index] = s;
-},
-accepts,
-canInsert,
-};
+
+function arrayAccess(arr: (ItemStack | null)[], idx: number): SlotAccess | null {
+  if (idx >= arr.length) return null;
+  return {
+    get: () => arr[idx] ?? null,
+    set: (s) => {
+      arr[idx] = s;
+    },
+    accepts: () => true,
+  };
 }
-function armorHandle(inv: Inventory, index: number): SlotHandle | null {
-const slot = ARMOR_ORDER[index];
-if (!slot) return null;
-return {
-get: () => inv.armor[slot],
-set: (s) => {
-inv.armor[slot] = s;
-},
-accepts: (s) => ARMOR_ITEMS[slot].includes(s.id),
-canInsert: true,
-};
-}
+
 function resolveSlot(
-world: InventoryWorld,
-player: PlayerState,
-ref: SlotRef,
-): SlotHandle | null {
-const inv = player.inventory;
-switch (ref.area) {
-case 'hotbar':
-return arrayHandle(inv.hotbar, ref.index);
-case 'backpack':
-return arrayHandle(inv.backpack, ref.index);
-case 'armor':
-return armorHandle(inv, ref.index);
-case 'container': {
-const tc = world.tcs.find((t) => t.id === ref.containerId);
-if (tc) return canAccessTc(tc, player.id) ? arrayHandle(tc.slots, ref.index) : null;
-const box = world.boxes.find((b) => b.id === ref.containerId);
-if (box) return arrayHandle(box.slots, ref.index);
-return null;
+  world: InventoryWorld,
+  player: PlayerState,
+  ref: SlotRef,
+): SlotAccess | null {
+  const idx = ref.index;
+  if (!Number.isInteger(idx) || idx < 0) return null;
+  const inv = player.inventory;
+
+  switch (ref.area) {
+    case 'hotbar':
+      return arrayAccess(inv.hotbar, idx);
+    case 'backpack':
+      return arrayAccess(inv.backpack, idx);
+    case 'armor': {
+      const slot = ARMOR_SLOT_ORDER[idx];
+      if (!slot) return null;
+      return {
+        get: () => {
+          const id = inv.armor[slot];
+          return id ? makeStack(id, 1) : null;
+        },
+        set: (s) => {
+          const v = s ? s.id : null;
+          inv.armor[slot] = v;
+          player.armor[slot] = v;
+        },
+        accepts: (s) => armorSlotOf(s.id) === slot,
+      };
+    }
+    case 'tc': {
+      const tc = world.tcs.find((t) => t.id === ref.containerId);
+      if (!tc) return null;
+      if (dist3(player.pos, tc.pos) > INTERACT_RANGE) return null;
+      if (!canAccessTc(tc, player.id)) return null;
+      return arrayAccess(tc.slots, idx);
+    }
+    case 'storage': {
+      const box = world.storages.find((s) => s.id === ref.containerId);
+      if (!box) return null;
+      if (dist3(player.pos, box.pos) > INTERACT_RANGE) return null;
+      return arrayAccess(box.slots, idx);
+    }
+    case 'furnace': {
+      const f = world.furnaces.find((x) => x.id === ref.containerId);
+      if (!f) return null;
+      if (dist3(player.pos, f.pos) > INTERACT_RANGE) return null;
+      if (idx === 0) {
+        return {
+          get: () => f.input,
+          set: (s) => {
+            if (!s || !f.input || f.input.id !== s.id) f.progress = 0;
+            f.input = s;
+          },
+          accepts: (s) => SMELT_RECIPES.some((r) => r.input === s.id),
+        };
+      }
+      if (idx === 1) {
+        return {
+          get: () => f.fuel,
+          set: (s) => {
+            f.fuel = s;
+          },
+          accepts: (s) => s.id === FURNACE.FUEL_ITEM,
+        };
+      }
+      if (idx === 2) {
+        return {
+          get: () => f.output,
+          set: (s) => {
+            f.output = s;
+          },
+          accepts: () => false,
+        };
+      }
+      return null;
+    }
+    case 'bag': {
+      const bag = world.bags.find((b) => b.id === ref.containerId);
+      if (!bag) return null;
+      if (dist3(player.pos, bag.pos) > BAG_RANGE) return null;
+      if (idx > bag.items.length) return null;
+      return {
+        get: () => bag.items[idx] ?? null,
+        set: (s) => {
+          if (!s) {
+            if (idx < bag.items.length) bag.items.splice(idx, 1);
+          } else {
+            bag.items[idx] = s;
+          }
+        },
+        accepts: () => true,
+      };
+    }
+    default:
+      return null;
+  }
 }
-case 'furnace': {
-const f = world.furnaces.find((x) => x.id === ref.furnaceId);
-if (!f) return null;
-if (ref.part === 'raw') {
-return arrayHandle(f.raw, ref.index, (s) => SMELT_RECIPES[s.id] !== undefined);
+
+function sameSlot(a: SlotRef, b: SlotRef): boolean {
+  return a.area === b.area && a.index === b.index && a.containerId === b.containerId;
 }
-if (ref.part === 'fuel') {
-return arrayHandle(f.fuel, ref.index, (s) => s.id === 'wood');
-}
-return arrayHandle(f.output, ref.index, acceptNone, false); // выход — только забирать
-}
-case 'carcass':
-return null; // обрабатывается отдельно (takeFromCarcass)
-}
-}
-function takeStack(handle: SlotHandle, n: number): ItemStack {
-const a = handle.get() as ItemStack;
-if (n >= a.count) {
-handle.set(null);
-return a;
-}
-const part = cloneStack(a);
-part.count = n;
-a.count -= n;
-return part;
-}
-function sameRef(a: SlotRef, b: SlotRef): boolean {
-return JSON.stringify(a) === JSON.stringify(b);
-}
-// ───────────── Перенос / свап ─────────────
-/**
-• Перенос между любыми слотами (хотбар, рюкзак, броня, TC/ящик, печка, туша).
-• Пустая цель — кладём (count — часть стака); та же вещь — доливаем (кроме hp-предметов);
-• иначе — свап целого стака (если обе стороны принимают).
-*/
+
 export function moveItem(
-world: InventoryWorld,
-player: PlayerState,
-from: SlotRef,
-to: SlotRef,
-count?: number,
+  world: InventoryWorld,
+  player: PlayerState,
+  from: SlotRef,
+  to: SlotRef,
 ): ActionResult {
-if (from.area === 'carcass') return takeFromCarcass(world, player, from, to, count);
-if (to.area === 'carcass') return fail('cannot put into carcass');
-if (sameRef(from, to)) return ok();
-const src = resolveSlot(world, player, from);
-const dst = resolveSlot(world, player, to);
-if (!src || !dst) return fail('bad slot');
-const a = src.get();
-if (!a || a.count <= 0) return fail('empty source');
-let n = a.count;
-if (count !== undefined) {
-if (!Number.isFinite(count)) return fail('bad count');
-n = Math.max(1, Math.min(a.count, Math.floor(count)));
+  if (!player.alive) return fail('Вы мертвы');
+  if (sameSlot(from, to)) return ok();
+
+  const src = resolveSlot(world, player, from);
+  const dst = resolveSlot(world, player, to);
+  if (!src || !dst) return fail('Слот недоступен');
+
+  const a = src.get();
+  if (!a) return fail('Слот пуст');
+  const b = dst.get();
+
+  if (!dst.accepts(a)) return fail('Сюда это нельзя положить');
+
+  if (b && canMerge(b, a)) {
+    const space = (STACK_SIZE[b.id] ?? 1) - b.count;
+    const n = Math.min(space, a.count);
+    if (n <= 0) return fail('Стак заполнен');
+    b.count += n;
+    a.count -= n;
+    dst.set(b);
+    src.set(a.count > 0 ? a : null);
+  } else if (!b) {
+    dst.set(a);
+    src.set(null);
+  } else {
+    if (!src.accepts(b)) return fail('Обмен невозможен');
+    src.set(b);
+    dst.set(a);
+  }
+
+  removeEmptyBags(world);
+  return ok();
 }
-if (!dst.canInsert) return fail('destination is take-only');
-if (!dst.accepts(a)) return fail('item not accepted');
-const b = dst.get();
-// пустая цель
-if (!b) {
-dst.set(takeStack(src, n));
-return ok();
-}
-// слияние (hp-предметы не сливаются)
-if (a.id === b.id && canMerge(a, b)) {
-const room = STACK_SIZE[b.id] - b.count;
-if (room > 0) {
-const add = Math.min(room, n);
-b.count += add;
-a.count -= add;
-if (a.count <= 0) src.set(null);
-return ok();
-}
-}
-// свап — только целого стака
-if (n !== a.count) return fail('cannot swap partial stack');
-if (!src.canInsert || !src.accepts(b)) return fail('swap not allowed');
-src.set(b);
-dst.set(a);
-return ok();
-}
-/** Забрать из туши ткань/кожу в инвентарь (цель — хотбар/рюкзак). */
-function takeFromCarcass(
-world: InventoryWorld,
-player: PlayerState,
-from: Extract<SlotRef, { area: 'carcass' }>,
-to: SlotRef,
-count?: number,
-): ActionResult {
-if (to.area !== 'hotbar' && to.area !== 'backpack') return fail('bad destination');
-const c = world.carcasses.find((x) => x.id === from.carcassId);
-if (!c) return fail('no carcass');
-const isCloth = from.part === 'cloth';
-const left = isCloth ? c.clothLeft : c.leatherLeft;
-if (left <= 0) return fail('empty');
-let n = left;
-if (count !== undefined) {
-if (!Number.isFinite(count)) return fail('bad count');
-n = Math.max(1, Math.min(left, Math.floor(count)));
-}
-const rest = addItem(player.inventory, makeStack(isCloth ? 'cloth' : 'leather', n));
-const taken = n - (rest ? rest.count : 0);
-if (taken <= 0) return fail('inventory full');
-if (isCloth) c.clothLeft -= taken;
-else c.leatherLeft -= taken;
-return ok();
-}
-// ───────────── Мешки лута и выброс ─────────────
-function dist3(a: Vec3, b: Vec3): number {
-return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
-}
-/** Добавление в неограниченный список (мешок): слияние, затем новые стаки. */
-function addToList(list: ItemStack[], stack: ItemStack): void {
-let left = Math.floor(stack.count);
-if (left <= 0) return;
-const max = STACK_SIZE[stack.id];
-if (canMerge(stack, stack)) {
-for (const s of list) {
-if (s.id === stack.id && canMerge(s, stack) && s.count < max) {
-const add = Math.min(max - s.count, left);
-s.count += add;
-left -= add;
-if (left <= 0) return;
-}
-}
-}
-while (left > 0) {
-const put = Math.min(max, left);
-const n = cloneStack(stack);
-n.count = put;
-list.push(n);
-left -= put;
-}
-}
-function nearestBag(bags: LootBag[], pos: Vec3, radius: number): LootBag | null {
-let best: LootBag | null = null;
-let bestD = radius;
-for (const b of bags) {
-const d = dist3(b.pos, pos);
-if (d <= bestD) {
-best = b;
-bestD = d;
-}
-}
-return best;
-}
-/**
-• Выбросить стаки в мир: сливается в ближайший мешок (ttl обновляется до 300 с),
-• иначе создаётся новый мешок.
-*/
+
+// ───────────── Выбрасывание и мешки ─────────────
 export function dropStacks(
-world: InventoryWorld,
-pos: Vec3,
-stacks: ItemStack[],
+  world: InventoryWorld,
+  pos: Vec3,
+  stacks: (ItemStack | null)[],
 ): LootBag | null {
-const valid = stacks.filter((s) => s.count > 0);
-if (valid.length === 0) return null;
-let bag = nearestBag(world.bags, pos, BAG_MERGE_RADIUS);
-if (!bag) {
-bag = { id: world.nextId++, pos: { ...pos }, items: [], ttl: WORLD.BAG_TTL };
-world.bags.push(bag);
+  const items: ItemStack[] = [];
+  for (const s of stacks) {
+    if (s && s.count > 0) items.push({ ...s });
+  }
+  if (items.length === 0) return null;
+  return createBag(world, pos, items);
 }
-for (const s of valid) addToList(bag.items, cloneStack(s));
-bag.ttl = WORLD.BAG_TTL;
-return bag;
-}
-/** Выброс из своих слотов (хотбар/рюкзак/броня). hp предметов сохраняется. */
+
 export function dropFromSlot(
-world: InventoryWorld,
-player: PlayerState,
-from: SlotRef,
-count?: number,
+  world: InventoryWorld,
+  player: PlayerState,
+  from: SlotRef,
+  count?: number,
 ): ActionResult {
-if (from.area !== 'hotbar' && from.area !== 'backpack' && from.area !== 'armor') {
-return fail('cannot drop from here');
+  if (!player.alive) return fail('Вы мертвы');
+  if (from.area !== 'hotbar' && from.area !== 'backpack' && from.area !== 'armor') {
+    return fail('Отсюда нельзя выбросить');
+  }
+  const src = resolveSlot(world, player, from);
+  if (!src) return fail('Слот недоступен');
+  const a = src.get();
+  if (!a) return fail('Слот пуст');
+
+  const n = count === undefined ? a.count : Math.floor(count);
+  if (!(n > 0)) return fail('Неверное количество');
+
+  if (n >= a.count) {
+    src.set(null);
+    dropStacks(world, player.pos, [a]);
+  } else {
+    a.count -= n;
+    src.set(a);
+    dropStacks(world, player.pos, [{ id: a.id, count: n }]);
+  }
+  return ok(`Выброшено: ${nameOf(a.id)}`);
 }
-const h = resolveSlot(world, player, from);
-if (!h) return fail('bad slot');
-const a = h.get();
-if (!a || a.count <= 0) return fail('empty source');
-let n = a.count;
-if (count !== undefined) {
-if (!Number.isFinite(count)) return fail('bad count');
-n = Math.max(1, Math.min(a.count, Math.floor(count)));
-}
-const taken = takeStack(h, n);
-dropStacks(world, player.pos, [taken]);
-return ok();
-}
-/** Подобрать весь мешок: что влезло — в инвентарь, остаток остаётся; пустой мешок удаляется. */
+
 export function pickupBag(
-world: InventoryWorld,
-player: PlayerState,
-bagId: EntityId,
+  world: InventoryWorld,
+  player: PlayerState,
+  bagId: EntityId,
 ): ActionResult {
-const bag = world.bags.find((b) => b.id === bagId);
-if (!bag) return fail('no bag');
-if (dist3(bag.pos, player.pos) > BAG_PICKUP_RADIUS) return fail('too far');
-const remaining: ItemStack[] = [];
-for (const s of bag.items) {
-const left = addItem(player.inventory, cloneStack(s));
-if (left) remaining.push(left);
+  if (!player.alive) return fail('Вы мертвы');
+  const bag = world.bags.find((b) => b.id === bagId);
+  if (!bag) return fail('Мешок не найден');
+  if (dist3(player.pos, bag.pos) > BAG_RANGE) return fail('Слишком далеко');
+
+  const rest: ItemStack[] = [];
+  let taken = 0;
+  for (const s of bag.items) {
+    const left = addItem(player.inventory, s.id, s.count, s.hp);
+    if (left < s.count) taken += s.count - left;
+    if (left > 0) rest.push({ ...s, count: left });
+  }
+  bag.items = rest;
+  removeEmptyBags(world);
+  if (taken === 0) return fail('Нет места в инвентаре');
+  return ok(rest.length > 0 ? 'Подобрано частично' : 'Подобрано');
 }
-bag.items = remaining;
-removeEmptyBags(world);
-return remaining.length === 0 ? ok() : fail('inventory full');
-}
-/** Забрать один стак из мешка по индексу. */
+
 export function takeBagItem(
-world: InventoryWorld,
-player: PlayerState,
-bagId: EntityId,
-itemIndex: number,
+  world: InventoryWorld,
+  player: PlayerState,
+  bagId: EntityId,
+  index: number,
 ): ActionResult {
-const bag = world.bags.find((b) => b.id === bagId);
-if (!bag) return fail('no bag');
-if (dist3(bag.pos, player.pos) > BAG_PICKUP_RADIUS) return fail('too far');
-const s = bag.items[itemIndex];
-if (!s) return fail('no item');
-const left = addItem(player.inventory, cloneStack(s));
-if (left && left.count >= s.count) return fail('inventory full');
-if (left) bag.items[itemIndex] = left;
-else bag.items.splice(itemIndex, 1);
-removeEmptyBags(world);
-return ok();
+  if (!player.alive) return fail('Вы мертвы');
+  const bag = world.bags.find((b) => b.id === bagId);
+  if (!bag) return fail('Мешок не найден');
+  if (dist3(player.pos, bag.pos) > BAG_RANGE) return fail('Слишком далеко');
+  if (!Number.isInteger(index) || index < 0 || index >= bag.items.length) {
+    return fail('Слот пуст');
+  }
+  const s = bag.items[index];
+  if (!s) return fail('Слот пуст');
+
+  const left = addItem(player.inventory, s.id, s.count, s.hp);
+  if (left >= s.count) return fail('Нет места в инвентаре');
+  if (left > 0) s.count = left;
+  else bag.items.splice(index, 1);
+  removeEmptyBags(world);
+  return ok(`Взято: ${nameOf(s.id)}`);
 }
-export function removeEmptyBags(world: InventoryWorld): void {
-for (let i = world.bags.length - 1; i >= 0; i--) {
-const b = world.bags[i] as LootBag;
-b.items = b.items.filter((s) => s.count > 0);
-if (b.items.length === 0) world.bags.splice(i, 1);
+
+/** Удаляет пустые мешки. Возвращает число удалённых. */
+export function removeEmptyBags(world: InventoryWorld): number {
+  const before = world.bags.length;
+  for (let i = world.bags.length - 1; i >= 0; i--) {
+    const bag = world.bags[i];
+    if (!bag || bag.items.length === 0) world.bags.splice(i, 1);
+  }
+  return before - world.bags.length;
 }
-}
-/** Тик мешков: ttl убывает, просроченные и пустые удаляются. */
+
 export function tickBags(world: InventoryWorld, dt: number): void {
-for (let i = world.bags.length - 1; i >= 0; i--) {
-const b = world.bags[i] as LootBag;
-b.ttl -= dt;
-b.items = b.items.filter((s) => s.count > 0);
-if (b.ttl <= 0 || b.items.length === 0) world.bags.splice(i, 1);
+  for (let i = world.bags.length - 1; i >= 0; i--) {
+    const bag = world.bags[i];
+    if (!bag) continue;
+    bag.ttl -= dt;
+    if (bag.ttl <= 0 || bag.items.length === 0) world.bags.splice(i, 1);
+  }
 }
-}
-/** Смерть игрока: весь инвентарь и броня уходят в мешок на месте смерти. */
+
+/** Выбрасывает весь инвентарь и броню в мешок на месте смерти (игрок или бот). */
 export function dropInventoryOnDeath(
-world: InventoryWorld,
-player: PlayerState,
+  world: InventoryWorld,
+  owner: InventoryOwner,
 ): LootBag | null {
-const inv = player.inventory;
-const all: ItemStack[] = [
-...stacksOf(inv.hotbar),
-...stacksOf(inv.backpack),
-];
-if (inv.armor.head) all.push(cloneStack(inv.armor.head));
-if (inv.armor.body) all.push(cloneStack(inv.armor.body));
-inv.hotbar.fill(null);
-inv.backpack.fill(null);
-inv.armor.head = null;
-inv.armor.body = null;
-return dropStacks(world, player.pos, all);
+  const inv = owner.inventory;
+  const stacks: ItemStack[] = [];
+
+  for (let i = 0; i < inv.hotbar.length; i++) {
+    const s = inv.hotbar[i];
+    if (s) stacks.push(s);
+    inv.hotbar[i] = null;
+  }
+  for (let i = 0; i < inv.backpack.length; i++) {
+    const s = inv.backpack[i];
+    if (s) stacks.push(s);
+    inv.backpack[i] = null;
+  }
+  for (const slot of ARMOR_SLOT_ORDER) {
+    const id = inv.armor[slot] ?? owner.armor[slot];
+    if (id) stacks.push(makeStack(id, 1));
+    inv.armor[slot] = null;
+    owner.armor[slot] = null;
+  }
+  inv.selected = 0;
+  return dropStacks(world, owner.pos, stacks);
 }
-// ───────────── Крафт и изучение ─────────────
-/**
-• Крафт по CRAFT_RECIPES (без изучения) или по LEARN_RECIPES (только если предмет в player.learned).
-• Двери получают полное hp своего грейда. Не влезшее в сумку выбрасывается мешком.
-*/
+
+// ───────────── Крафт и обучение ─────────────
 export function craftItem(
-world: InventoryWorld,
-player: PlayerState,
-item: ItemId,
-nearWorkbench = false,
+  world: InventoryWorld,
+  player: PlayerState,
+  item: ItemId,
+  nearWorkbench = false,
 ): ActionResult {
-let cost: Cost;
-let count: number;
-const basic = CRAFT_RECIPES.find((r) => r.result === item);
-if (basic) {
-if (basic.needsWorkbench && !nearWorkbench) return fail('need workbench');
-cost = basic.cost;
-count = basic.resultCount;
-} else {
-const lr = LEARN_RECIPES.find((r) => r.item === item);
-if (!lr) return fail('no recipe');
-if (!player.learned.includes(item)) return fail('not learned');
-cost = lr.craftCost;
-count = lr.craftCount;
+  if (!player.alive) return fail('Вы мертвы');
+
+  let cost: Cost;
+  let count: number;
+  let needsWorkbench = false;
+
+  const base = CRAFT_RECIPES.find((r) => r.result === item);
+  if (base) {
+    cost = base.cost;
+    count = base.resultCount;
+    needsWorkbench = base.needsWorkbench;
+  } else {
+    const lr = LEARN_RECIPES.find((r) => r.item === item);
+    if (!lr) return fail('Нет такого рецепта');
+    if (!player.learned || !player.learned.includes(item)) {
+      return fail('Рецепт не изучен');
+    }
+    cost = lr.craftCost;
+    count = lr.craftCount;
+  }
+
+  if (needsWorkbench && !nearWorkbench) return fail('Нужен верстак');
+  if (!hasCost(player.inventory, cost)) return fail('Не хватает ресурсов');
+
+  spendCost(player.inventory, cost);
+  addItemOrDrop(world, player.inventory, player.pos, item, count);
+  return ok(`Создано: ${nameOf(item)}${count > 1 ? ` x${count}` : ''}`);
 }
-if (!spendCost(player.inventory, cost)) return fail('not enough resources');
-addItemOrDrop(world, player, makeStack(item, count));
-return ok();
-}
-/** Изучение у верстака за скрап — на игрока, навсегда (не сбрасывается при сносе базы/смерти). */
-export function learnItem(
-player: PlayerState,
-item: ItemId,
-nearWorkbench: boolean,
-): ActionResult {
-if (!nearWorkbench) return fail('need workbench');
-const lr = LEARN_RECIPES.find((r) => r.item === item);
-if (!lr) return fail('nothing to learn');
-if (player.learned.includes(item)) return fail('already learned');
-if (!removeItem(player.inventory, 'scrap', lr.scrapCost)) return fail('not enough scrap');
-player.learned.push(item);
-return ok();
+
+export function learnItem(player: PlayerState, item: ItemId): ActionResult {
+  if (!player.alive) return fail('Вы мертвы');
+  const lr = LEARN_RECIPES.find((r) => r.item === item);
+  if (!lr) return fail('Этот рецепт нельзя изучить');
+  if (player.learned && player.learned.includes(item)) return fail('Уже изучено');
+
+  const price: Cost = { scrap: lr.scrapCost };
+  if (!hasCost(player.inventory, price)) {
+    return fail(`Нужно металлолома: ${lr.scrapCost}`);
+  }
+  spendCost(player.inventory, price);
+  player.learned = [...(player.learned ?? []), item];
+  return ok(`Изучено: ${nameOf(item)}`);
 }
