@@ -3262,3 +3262,5 @@ deadBox.onpointerup = (e) => {
   if (!bag || performance.now() < bag.cdUntil) return;
   doSpawn(bag);
 };
+window.addEventListener('error', (e) => toast(`ERR:${e.lineno}:${e.message}`));
+window.addEventListener('unhandledrejection', (e) => toast(`REJ:${String(e.reason)}`));
