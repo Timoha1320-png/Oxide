@@ -3252,12 +3252,13 @@ const doSpawn = (bag: BagPoint | null): void => {
     const cd = performance.now() + 30000;
     for (const o of sleepBags) if (Math.hypot(o.x - bag.x, o.z - bag.z) <= 60) o.cdUntil = cd;
   }
-  respawnBusyUntil = performance.now() + 500;
+    respawnBusyUntil = performance.now() + 1500;
+  respawn();
   player.hp = 100;
   player.alive = true;
   player.pos.x = tx;
   player.pos.z = tz;
-  player.pos.y = getHeight(tx, tz) + 0.1;
+  player.pos.y = getHeight(tx, tz) + 0.2;
   deadBox.style.display = 'none';
 };
 
