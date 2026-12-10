@@ -374,8 +374,11 @@ function weaponOf(bot: BotEntity): BotWeapon {
 function equipBot(bot: BotEntity): void {
   const hotbar: (ItemStack | null)[] = Array(INVENTORY.HOTBAR_SLOTS).fill(null);
   const backpack: (ItemStack | null)[] = Array(INVENTORY.BACKPACK_SLOTS).fill(null);
-  const r = rng();
-  const w: BotWeapon = r < 0.35 ? 'melee' : r < 0.55 ? 'bow' : r < 0.75 ? 'revolver' : r < 0.9 ? 'ak' : 'rifle';
+    const r = rng();
+  const inland = Math.hypot(bot.pos.x, bot.pos.z) < 750;
+  const w: BotWeapon = !inland
+    ? r < 0.65 ? 'melee' : 'bow'
+    : r < 0.35 ? 'melee' : r < 0.6 ? 'bow' : r < 0.85 ? 'revolver' : r < 0.96 ? 'ak' : 'rifle';
   if (w !== 'melee') hotbar[0] = stack(w as ItemId, 1);
   const loot: [ItemId, number, number, number][] = [
     ['wood', 10, 40, 0.7],
@@ -562,6 +565,7 @@ export function updateBots(world: BotsWorld, env: BotEnv, dt: number): void {
           brain.side = -brain.side;
         }
       } else {
+                if (s.mode !== 'attack') brain.atkCd = Math.max(brain.atkCd, 0.55);
         s.mode = 'attack';
         faceTo(bot, tp.x, tp.z);
         if (brain.atkCd <= 0 && !inSafe) botAttack(world, bot, brain, target);
