@@ -3246,31 +3246,15 @@ const unlockAudio = (): void => {
 let respawnBusyUntil = 0;
 const doSpawn = (bag: BagPoint | null): void => {
   unlockAudio();
-  const tx = bag ? bag.x : 0;
-  const tz = bag ? bag.z : MAP_HALF - 90;
   if (bag) {
     const cd = performance.now() + 30000;
     for (const o of sleepBags) if (Math.hypot(o.x - bag.x, o.z - bag.z) <= 60) o.cdUntil = cd;
   }
-      respawnBusyUntil = performance.now() + 1500;
+  respawnBusyUntil = performance.now() + 1500;
   if (bag) respawn(bag.x, bag.z);
   else respawn();
   deadBox.style.display = 'none';
 };
-
-deadBox.onpointerup = (e) => {
-  const btn = (e.target as HTMLElement | null)?.closest('button');
-  if (!btn) return;
-  const txt = btn.textContent ?? '';
-  if (txt === 'Пляж') {
-    doSpawn(null);
-    return;
-  }
-  const m = txt.match(/^Спалка (\d+)$/);
-  if (!m) return;
-  const bag = sleepBags[Number(m[1]) - 1];
-  if (!bag || performance.now() < bag.cdUntil) return;
-  doSpawn(bag);
-};
+deadBox.onpointerup = null;
 window.addEventListener('error', (e) => toast(`ERR:${e.lineno}:${e.message}`));
 window.addEventListener('unhandledrejection', (e) => toast(`REJ:${String(e.reason)}`));
