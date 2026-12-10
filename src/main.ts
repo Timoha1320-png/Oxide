@@ -2499,3 +2499,56 @@ for (const [id, side, close] of [
   });
   d.prepend(x);
 }
+const bSet = document.createElement('button');
+bSet.id = 'bSet';
+bSet.className = 'pb';
+bSet.textContent = 'Меню';
+$('menu').appendChild(bSet);
+
+const fpsEl = document.createElement('div');
+fpsEl.style.cssText = 'position:fixed;left:10px;bottom:8px;z-index:12;font-size:11px;opacity:.85;display:none;text-shadow:0 1px 2px #000';
+$('ui').appendChild(fpsEl);
+
+const dSet = document.createElement('div');
+dSet.id = 'dSet';
+dSet.className = 'drawer';
+dSet.style.cssText = 'position:fixed;top:0;bottom:0;right:-110vw;width:min(86vw,370px);z-index:30;touch-action:pan-y;-webkit-overflow-scrolling:touch;transform:none';
+dSet.innerHTML = `
+  <button id="xSet" style="position:sticky;top:0;float:right;padding:4px 10px;font-size:18px;touch-action:manipulation">×</button>
+  <h3>Меню</h3>
+  <div class="row"><button data-st="gfx">Графика</button><button data-st="hud">Кнопки</button><button data-st="adm">Админ</button></div>
+  <div id="tabGfx">
+    <div class="row"><button data-pr="1">PR 1</button><button data-pr="1.5">PR 1.5</button><button data-pr="2">PR 2</button></div>
+    <div class="row"><button data-fog="260">Туман 260</button><button data-fog="400">400</button><button data-fog="550">550</button></div>
+    <button id="tFps">FPS: выкл</button>
+  </div>
+  <div id="tabHud" style="display:none">
+    <select id="hudTarget"><option value="bAttack">Удар</option><option value="bUse">E</option><option value="bJump">↑</option><option value="bSprint">Спринт</option><option value="menu">Меню</option></select>
+    <div class="row"><button data-mv="-12,0">←</button><button data-mv="12,0">→</button><button data-mv="0,-12">↑</button><button data-mv="0,12">↓</button></div>
+    <div class="row"><button data-sc="-0.1">Мельче</button><button data-sc="0.1">Крупнее</button><button id="hudReset">Сброс</button></div>
+  </div>
+  <div id="tabAdm" style="display:none">
+    <div id="admAuth"><input id="admKey" type="password" placeholder="Ключ" style="touch-action:manipulation;-webkit-user-select:text;user-select:text"><button id="admLogin">Войти</button></div>
+    <div id="admBody" style="display:none">
+      <button id="admFly">Полёт</button>
+      <div class="row"><select id="admItem"></select><button data-gv="1">+1</button><button data-gv="10">+10</button><button data-gv="64">+64</button></div>
+      <div class="row"><input id="admX" type="number" placeholder="X" style="width:84px;touch-action:manipulation;-webkit-user-select:text;user-select:text"><input id="admZ" type="number" placeholder="Z" style="width:84px;touch-action:manipulation;-webkit-user-select:text;user-select:text"><button id="admTp">ТП</button></div>
+      <div class="row"><select id="admBot"></select><button id="admToBot">К нему</button><button id="admBotHere">Ко мне</button></div>
+    </div>
+  </div>`;
+$('ui').appendChild(dSet);
+
+const openSet = (v: boolean): void => {
+  if (v) {
+    setBag(false);
+    showDrawer('dBag', false, 'left');
+    setMap(false);
+    showDrawer('dMap', false, 'right');
+    const sel = $<HTMLSelectElement>('admBot');
+    sel.innerHTML = '';
+    for (const b of world.bots) if (b.alive) sel.add(new Option(b.name, b.name));
+  }
+  showDrawer('dSet', v, 'right');
+};
+bSet.addEventListener('pointerdown', (e) => { e.stopPropagation(); e.preventDefault(); openSet(dSet.style.right !== '0px'); });
+$('xSet').addEventListener('pointerdown', (e) => { e.stopPropagation(); e.preventDefault(); openSet(false); });
