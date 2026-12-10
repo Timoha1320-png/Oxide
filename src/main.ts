@@ -3190,6 +3190,7 @@ fpsCap = 120;
 
 const watchHpDeath = (): void => {
   origRaf(watchHpDeath);
+    if (performance.now() < respawnBusyUntil) return;
   const deadNow = !player.alive || player.hp <= 0;
   if (deadNow && deadBox.style.display !== 'flex') {
     player.alive = false;
@@ -3286,3 +3287,40 @@ setInterval(() => {
   beep(base, base + 550, 0.06, 'sine', 0.025);
   setTimeout(() => beep(base + 400, base - 250, 0.08, 'sine', 0.022), 95);
 }, 4200);
+const unlockAudio = (): void => {
+  if (!actx) return;
+  if (actx.state !== 'running') void actx.resume();
+};
+
+let respawnBusyUntil = 0;
+const doSpawn = (bag: BagPoint | null): void => {
+  unlockAudio();
+  const tx = bag ? bag.x : 0;
+  const tz = bag ? bag.z : MAP_HALF - 90;
+  if (bag) {
+    const cd = performance.now() + 30000;
+    for (const o of sleepBags) if (Math.hypot(o.x - bag.x, o.z - bag.z) <= 60) o.cdUntil = cd;
+  }
+  respawnBusyUntil = performance.now() + 500;
+  player.hp = 100;
+  player.alive = true;
+  player.pos.x = tx;
+  player.pos.z = tz;
+  player.pos.y = getHeight(tx, tz) + 0.1;
+  deadBox.style.display = 'none';
+};
+
+deadBox.onclick = (e) => {
+  const btn = (e.target as HTMLElement | null)?.closest('button');
+  if (!btn) return;
+  const txt = btn.textContent ?? '';
+  if (txt === 'Пляж') {
+    doSpawn(null);
+    return;
+  }
+  const m = txt.match(/^Спалка (\d+)$/);
+  if (!m) return;
+  const bag = sleepBags[Number(m[1]) - 1];
+  if (!bag || performance.now() < bag.cdUntil) return;
+  doSpawn(bag);
+};
