@@ -2631,3 +2631,21 @@ dSet.addEventListener('click', (e) => {
   else if (b.id === 'admToBot') toast(runCommand(`/tp ${$<HTMLSelectElement>('admBot').value}`));
   else if (b.id === 'admBotHere') toast(runCommand(`/tphere ${$<HTMLSelectElement>('admBot').value}`));
 });
+const botWep = new Map<string, { w: string; mesh: THREE.Object3D }>();
+const syncBotWeapons = (): void => {
+  requestAnimationFrame(syncBotWeapons);
+  for (const b of world.bots) {
+    const g = meshMaps.bots.get(b.id);
+    if (!g) continue;
+    const w = b.inventory.hotbar[0]?.id ?? 'cobblestone';
+    const cur = botWep.get(b.id);
+    if (cur && cur.w === w) continue;
+    if (cur) cur.mesh.removeFromParent();
+    const m = makeHeld(w as ItemId);
+    m.position.set(0.32, 1.05, -0.25);
+    m.scale.setScalar(0.85);
+    g.add(m);
+    botWep.set(b.id, { w, mesh: m });
+  }
+};
+requestAnimationFrame(syncBotWeapons);
