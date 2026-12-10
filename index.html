@@ -7,56 +7,111 @@
     <title>RELIZOXIDE</title>
   </head>
   <body style="margin:0;overflow:hidden;background:#000">
-    <div id="boot" style="position:fixed;inset:0;z-index:9999;background:#000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:16px;font-family:system-ui,-apple-system,sans-serif;color:#fff">
-      <div style="font-size:32px;font-weight:800;letter-spacing:.18em">RELIZOXIDE</div>
-      <div id="bootProg" style="width:min(68vw,240px);height:6px;border-radius:999px;background:#222;overflow:hidden">
-        <div id="bootBar" style="width:8%;height:100%;background:#c84b2a;transition:width .25s"></div>
+    <div id="boot" style="position:fixed;inset:0;z-index:9999;background:#000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:12px;box-sizing:border-box;font-family:system-ui,-apple-system,sans-serif;color:#fff">
+      <div style="font-size:28px;font-weight:800;letter-spacing:.18em">RELIZOXIDE</div>
+      <div id="bootSub" style="font-size:12px;color:#9aa6b8;display:none"></div>
+      <div id="bootProg" style="width:min(72vw,260px);height:6px;border-radius:999px;background:#222;overflow:hidden">
+        <div id="bootBar" style="width:0%;height:100%;background:#c84b2a"></div>
       </div>
-      <div id="srvPick" style="display:none;flex-direction:column;gap:8px;width:min(86vw,300px)">
-        <button data-srv="solo" style="padding:11px;border-radius:10px;border:1px solid #e06d3b;background:#c84b2a;color:#fff;font-size:15px;font-weight:700;touch-action:manipulation">Одиночка (офлайн)</button>
-        <button data-srv="eu1" data-ws="" style="padding:11px;border-radius:10px;border:1px solid #ffffff26;background:#161b24;color:#fff;font-size:14px;font-weight:600;touch-action:manipulation">Сервер #1 · Друзья</button>
-        <input id="wsInp" placeholder="wss://адрес-сервера" style="padding:10px;border-radius:8px;border:1px solid #ffffff26;background:#0f131a;color:#fff;font-size:16px;touch-action:manipulation;-webkit-user-select:text;user-select:text">
-        <button id="wsGo" style="padding:10px;border-radius:10px;border:1px solid #ffffff26;background:#222a38;color:#fff;font-size:14px;font-weight:600;touch-action:manipulation">Войти по wss://</button>
+      <div id="srvPick" style="display:none;width:min(94vw,520px);max-height:74vh;gap:10px;align-items:stretch">
+        <div id="srvTabs" style="width:136px;flex-shrink:0;display:flex;flex-direction:column;gap:6px"></div>
+        <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:8px;overflow-y:auto">
+          <div id="srvList" style="display:flex;flex-direction:column;gap:8px"></div>
+          <input id="wsInp" placeholder="wss://адрес-сервера" style="padding:9px;border-radius:8px;border:1px solid #ffffff26;background:#0f131a;color:#fff;font-size:16px;touch-action:manipulation;-webkit-user-select:text;user-select:text">
+          <button id="wsGo" style="padding:9px;border-radius:9px;border:1px solid #ffffff26;background:#222a38;color:#fff;font-size:13px;font-weight:600;touch-action:manipulation">Войти по wss://</button>
+        </div>
       </div>
     </div>
     <script>
       (() => {
+        const CATS = [
+          { id: 'pvp', label: 'ПВП сервера', list: [{ id: 'pvp_1', name: 'PVP #1 · Арена', note: 'План на завтра' }] },
+          { id: 'build', label: 'Билд сервера', list: [{ id: 'build_1', name: 'BUILD #1 · Стройка', note: 'План на завтра' }] },
+          { id: 'solo', label: 'Одиночные офлайн', list: [{ id: 'solo_1', name: 'Одиночка · Остров', note: 'Локальный мир' }] },
+          { id: 'online', label: 'Онлайн сервера', list: [{ id: 'online_1', name: 'Онлайн #1 · Друзья', note: 'Ждёт server/index.ts' }] },
+          { id: 'item', label: 'Item сервер', list: [{ id: 'item_1', name: 'ITEM #1 · Тест вещей', note: 'План на завтра' }] },
+        ];
         const bar = document.getElementById('bootBar');
+        const sub = document.getElementById('bootSub');
         const prog = document.getElementById('bootProg');
         const pick = document.getElementById('srvPick');
+        const tabs = document.getElementById('srvTabs');
+        const list = document.getElementById('srvList');
         const box = document.getElementById('boot');
         const inp = document.getElementById('wsInp');
-        const savedWs = localStorage.getItem('oxide_ws_v1') || '';
-        if (inp) inp.value = savedWs;
-        let p = 8;
-        const t = setInterval(() => {
-          p = Math.min(92, p + (95 - p) * 0.14);
-          if (bar) bar.style.width = p.toFixed(0) + '%';
-        }, 160);
-        const showPick = () => {
-          clearInterval(t);
-          if (bar) bar.style.width = '100%';
-          if (prog) prog.style.display = 'none';
-          if (pick) pick.style.display = 'flex';
+        if (inp) inp.value = localStorage.getItem('oxide_ws_v1') || '';
+
+        let activeCat = 'solo';
+        let entering = false;
+
+        const runLoad = (ms, label, onDone) => {
+          if (prog) prog.style.display = 'block';
+          if (sub) {
+            sub.style.display = label ? 'block' : 'none';
+            sub.textContent = label || '';
+          }
+          const t0 = performance.now();
+          const step = (now) => {
+            const k = Math.min(1, (now - t0) / ms);
+            const ease = 1 - Math.pow(1 - k, 3);
+            if (bar) bar.style.width = (ease * 100).toFixed(1) + '%';
+            if (k < 1) requestAnimationFrame(step);
+            else onDone();
+          };
+          requestAnimationFrame(step);
         };
-        const enter = (mode, ws) => {
-          localStorage.setItem('oxide_srv_v1', mode);
+
+        const draw = () => {
+          if (!tabs || !list) return;
+          tabs.innerHTML = CATS.map(
+            (c) =>
+              `<button data-cat="${c.id}" style="text-align:left;padding:9px 10px;border-radius:9px;border:1px solid ${c.id === activeCat ? '#e06d3b' : '#ffffff22'};background:${c.id === activeCat ? '#c84b2a' : '#141922'};color:#fff;font-size:12px;font-weight:700;touch-action:manipulation">${c.label}</button>`,
+          ).join('');
+          const cur = CATS.find((c) => c.id === activeCat) || CATS[0];
+          list.innerHTML = cur.list
+            .map(
+              (s) =>
+                `<button data-srv="${s.id}" data-cat="${cur.id}" data-name="${s.name}" style="text-align:left;padding:11px;border-radius:10px;border:1px solid #ffffff26;background:#161b24;color:#fff;touch-action:manipulation"><div style="font-size:14px;font-weight:700">${s.name}</div><div style="font-size:11px;color:#9aa6b8;margin-top:2px">${s.note}</div></button>`,
+            )
+            .join('');
+        };
+
+        const enter = (cat, id, name, ws) => {
+          if (entering) return;
+          entering = true;
+          localStorage.setItem('oxide_srv_cat_v1', cat);
+          localStorage.setItem('oxide_srv_v1', id);
           if (ws) localStorage.setItem('oxide_ws_v1', ws);
           else localStorage.removeItem('oxide_ws_v1');
-          if (box) box.remove();
+          if (pick) pick.style.display = 'none';
+          runLoad(3800, `Вход: ${name}`, () => box?.remove());
         };
-        pick?.addEventListener('click', (e) => {
+
+        tabs?.addEventListener('click', (e) => {
+          const b = e.target.closest('button[data-cat]');
+          if (!b) return;
+          activeCat = b.dataset.cat;
+          draw();
+        });
+
+        list?.addEventListener('click', (e) => {
           const b = e.target.closest('button[data-srv]');
           if (!b) return;
-          enter(b.dataset.srv, b.dataset.ws || '');
+          enter(b.dataset.cat, b.dataset.srv, b.dataset.name, '');
         });
+
         document.getElementById('wsGo')?.addEventListener('click', () => {
           const ws = (inp?.value || '').trim();
           if (!ws) return;
-          enter('custom', ws);
+          enter('online', 'custom', ws, ws);
         });
-        window.addEventListener('load', () => setTimeout(showPick, 350), { once: true });
-        setTimeout(showPick, 4500);
+
+        draw();
+        runLoad(3200, 'Загрузка RELIZOXIDE', () => {
+          if (prog) prog.style.display = 'none';
+          if (sub) sub.style.display = 'none';
+          if (pick) pick.style.display = 'flex';
+        });
       })();
     </script>
     <script type="module" src="/src/main.ts"></script>
