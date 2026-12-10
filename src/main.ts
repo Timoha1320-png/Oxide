@@ -3200,41 +3200,6 @@ const watchHpDeath = (): void => {
   }
 };
 origRaf(watchHpDeath);
-deadBox.addEventListener(
-  'pointerdown',
-  (e) => {
-    const btn = (e.target as HTMLElement | null)?.closest('button');
-    if (!btn || !deadBox.contains(btn)) return;
-    const txt = btn.textContent ?? '';
-    let bag: BagPoint | null = null;
-    if (txt !== 'Пляж') {
-      const m = txt.match(/^Спалка (\d+)$/);
-      if (!m) return;
-      bag = sleepBags[Number(m[1]) - 1] ?? null;
-      if (!bag || performance.now() < bag.cdUntil) return;
-    }
-    e.stopImmediatePropagation();
-    e.preventDefault();
-    const tx = bag ? bag.x : 0;
-    const tz = bag ? bag.z : MAP_HALF - 45;
-    if (bag) {
-      const cd = performance.now() + 30000;
-      for (const o of sleepBags) if (Math.hypot(o.x - bag.x, o.z - bag.z) <= 60) o.cdUntil = cd;
-    }
-    player.alive = false;
-    player.hp = 0;
-    respawn();
-    deadBox.style.display = 'none';
-    setTimeout(() => {
-      player.hp = 100;
-      player.alive = true;
-      player.pos.x = tx;
-      player.pos.z = tz;
-      player.pos.y = getHeight(tx, tz) + 0.1;
-    }, 60);
-  },
-  true,
-);
 const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
 const actx = AudioCtx ? new AudioCtx() : null;
 window.addEventListener('pointerdown', () => {
