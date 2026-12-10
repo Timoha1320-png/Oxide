@@ -2794,3 +2794,52 @@ deadBox.addEventListener('pointerdown', (e) => {
 deadBox.style.pointerEvents = 'auto';
 deadBox.style.touchAction = 'manipulation';
 $('dSpawns').style.touchAction = 'manipulation';
+const SAVE_KEY = 'oxide_save_v1';
+const saveSolo = (): void => {
+  if (!player.alive) return;
+  localStorage.setItem(SAVE_KEY, JSON.stringify({
+    pos: player.pos,
+    hp: player.hp,
+    inventory: player.inventory,
+    learned: [...player.learned],
+    sleepBags,
+    pieces: world.pieces,
+    doors: world.doors,
+    tcs: world.tcs,
+    storages: world.storages,
+  }));
+};
+
+const rawSave = localStorage.getItem(SAVE_KEY);
+if (rawSave) {
+  try {
+    const s = JSON.parse(rawSave);
+    if (s.pos) player.pos = s.pos;
+    if (typeof s.hp === 'number') player.hp = s.hp;
+    if (s.inventory) player.inventory = s.inventory;
+    if (Array.isArray(s.learned)) player.learned = new Set(s.learned);
+    if (Array.isArray(s.sleepBags)) sleepBags.splice(0, sleepBags.length, ...s.sleepBags);
+    if (Array.isArray(s.pieces)) world.pieces.splice(0, world.pieces.length, ...s.pieces);
+    if (Array.isArray(s.doors)) world.doors.splice(0, world.doors.length, ...s.doors);
+    if (Array.isArray(s.tcs)) world.tcs.splice(0, world.tcs.length, ...s.tcs);
+    if (Array.isArray(s.storages)) world.storages.splice(0, world.storages.length, ...s.storages);
+    syncBuilds();
+    rebuildColliders();
+  } catch {}
+}
+
+const saveTimer = setInterval(saveSolo, 8000);
+window.addEventListener('pagehide', saveSolo);
+
+const bWipe = document.createElement('button');
+bWipe.textContent = 'Сбросить всё';
+bWipe.style.cssText = 'margin-top:6px;width:100%;background:#611;touch-action:manipulation';
+bWipe.addEventListener('pointerdown', (e) => {
+  e.stopPropagation();
+  e.preventDefault();
+  clearInterval(saveTimer);
+  window.removeEventListener('pagehide', saveSolo);
+  localStorage.removeItem(SAVE_KEY);
+  location.reload();
+});
+dSet.appendChild(bWipe);
