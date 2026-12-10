@@ -2993,3 +2993,49 @@ const tickGrass = (): void => {
   grass.instanceMatrix.needsUpdate = true;
 };
 requestAnimationFrame(tickGrass);
+document.querySelectorAll('#cross, #crosshair, .cross').forEach((el) => el.remove());
+const plus = document.createElement('div');
+plus.id = 'cross';
+plus.style.cssText = 'position:fixed;left:50%;top:50%;width:12px;height:12px;transform:translate(-50%,-50%);pointer-events:none;z-index:15';
+plus.innerHTML =
+  '<div style="position:absolute;left:50%;top:0;width:1.5px;height:100%;transform:translateX(-50%);background:#fff;box-shadow:0 0 0 1px #000"></div>' +
+  '<div style="position:absolute;top:50%;left:0;height:1.5px;width:100%;transform:translateY(-50%);background:#fff;box-shadow:0 0 0 1px #000"></div>';
+$('ui').appendChild(plus);
+for (const el of $('ui').querySelectorAll<HTMLElement>('*')) {
+  if (el === plus || plus.contains(el)) continue;
+  const r = el.getBoundingClientRect();
+  if (!r.width || !r.height || r.width > 24 || r.height > 24) continue;
+  const cx = r.left + r.width / 2;
+  const cy = r.top + r.height / 2;
+  if (Math.hypot(cx - window.innerWidth / 2, cy - window.innerHeight / 2) < 12) el.remove();
+}
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.BasicShadowMap;
+let sunLight: THREE.DirectionalLight | null = null;
+scene.traverse((o) => {
+  if (o instanceof THREE.DirectionalLight && !sunLight) sunLight = o;
+  if (o instanceof THREE.Mesh) {
+    o.castShadow = true;
+    o.receiveShadow = true;
+  }
+});
+if (sunLight) {
+  const sl = sunLight as THREE.DirectionalLight;
+  sl.castShadow = true;
+  sl.shadow.mapSize.set(512, 512);
+  const sc = sl.shadow.camera;
+  sc.left = -45;
+  sc.right = 45;
+  sc.top = 45;
+  sc.bottom = -45;
+  sc.near = 5;
+  sc.far = 220;
+  scene.add(sl.target);
+  const tickSun = (): void => {
+    requestAnimationFrame(tickSun);
+    sl.target.position.set(player.pos.x, player.pos.y, player.pos.z);
+    sl.position.set(player.pos.x + 55, player.pos.y + 85, player.pos.z + 35);
+    sl.target.updateMatrixWorld();
+  };
+  requestAnimationFrame(tickSun);
+}
