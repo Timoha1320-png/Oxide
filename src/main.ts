@@ -3223,7 +3223,6 @@ deadBox.addEventListener(
     player.alive = false;
     player.hp = 0;
     respawn();
-    spawnLockUntil = performance.now() + 1000;
     deadBox.style.display = 'none';
     setTimeout(() => {
       player.hp = 100;
@@ -3235,7 +3234,11 @@ deadBox.addEventListener(
   },
   true,
 );
-
+const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+const actx = AudioCtx ? new AudioCtx() : null;
+window.addEventListener('pointerdown', () => {
+  if (actx && actx.state === 'suspended') void actx.resume();
+});
 const noiseShot = (dur: number, cutoff: number, vol: number): void => {
   if (!actx || actx.state !== 'running') return;
   const len = Math.floor(actx.sampleRate * dur);
