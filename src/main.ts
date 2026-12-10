@@ -3039,3 +3039,150 @@ if (sunLight) {
   };
   requestAnimationFrame(tickSun);
 }
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.08;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+scene.add(new THREE.HemisphereLight(0x9ecbff, 0x4f4634, 0.55));
+
+const sunDir = new THREE.Vector3(55, 85, 35).normalize();
+const sunDisc = new THREE.Mesh(
+  new THREE.SphereGeometry(14, 16, 12),
+  new THREE.MeshBasicMaterial({ color: 0xfff3c4, fog: false }),
+);
+const sunGlow = new THREE.Mesh(
+  new THREE.SphereGeometry(28, 16, 12),
+  new THREE.MeshBasicMaterial({ color: 0xffd27d, transparent: true, opacity: 0.28, fog: false, depthWrite: false }),
+);
+scene.add(sunDisc, sunGlow);
+
+let shadowSweepT = 0;
+const tickLook = (now: number): void => {
+  requestAnimationFrame(tickLook);
+  sunDisc.position.copy(camera.position).addScaledVector(sunDir, 420);
+  sunGlow.position.copy(sunDisc.position);
+  if (now - shadowSweepT < 1500) return;
+  shadowSweepT = now;
+  scene.traverse((o) => {
+    if (!(o instanceof THREE.Mesh)) return;
+    if (!o.castShadow) o.castShadow = true;
+    if (!o.receiveShadow) o.receiveShadow = true;
+  });
+};
+requestAnimationFrame(tickLook);
+
+const chatRow = $('chatrow');
+chatRow.style.cssText =
+  'position:fixed;left:10px;bottom:86px;width:min(82vw,340px);display:flex;gap:6px;align-items:center;padding:6px;border-radius:10px;background:#0b1018cc;border:1px solid #ffffff26;z-index:25;pointer-events:auto';
+const chatInp = chatRow.querySelector('input');
+if (chatInp) {
+  chatInp.style.cssText =
+    'flex:1;min-width:0;padding:7px 9px;border-radius:7px;border:1px solid #ffffff30;background:#141b26;color:#fff;font-size:16px;touch-action:manipulation;-webkit-user-select:text;user-select:text';
+}
+const chatLog = document.querySelector<HTMLElement>('#chat, #chatlog, .chat');
+if (chatLog) {
+  chatLog.style.cssText =
+    'position:fixed;left:10px;bottom:136px;width:min(82vw,340px);max-height:130px;overflow-y:auto;padding:6px 8px;border-radius:10px;background:#0b101899;font-size:12px;line-height:1.35;text-shadow:0 1px 2px #000;pointer-events:none;z-index:18';
+}
+for (const [pr, label] of [
+  ['1', 'Малое'],
+  ['1.5', 'Среднее'],
+  ['2', 'Большое'],
+] as const) {
+  const b = dSet.querySelector<HTMLButtonElement>(`button[data-pr="${pr}"]`);
+  if (b) b.textContent = label;
+}
+
+const distWrap = document.createElement('div');
+distWrap.style.cssText = 'margin-top:8px;display:flex;flex-direction:column;gap:4px';
+distWrap.innerHTML = `<span id="distLbl">Дальность: 400 м</span><input id="distRng" type="range" min="180" max="800" step="20" value="400" style="width:100%;touch-action:pan-x">`;
+$('tabGfx').appendChild(distWrap);
+
+const distRng = $<HTMLInputElement>('distRng');
+const applyDist = (v: number): void => {
+  $('distLbl').textContent = `Дальность: ${v} м`;
+  camera.far = v + 120;
+  camera.updateProjectionMatrix();
+  if (scene.fog instanceof THREE.Fog) {
+    scene.fog.far = v;
+    scene.fog.near = Math.round(v * 0.35);
+  }
+};
+distRng.addEventListener('pointerdown', (e) => e.stopPropagation());
+distRng.addEventListener('input', () => applyDist(Number(distRng.value)));
+
+let fpsCap = 60;
+let lastFrameT = 0;
+const capRow = document.createElement('div');
+capRow.className = 'row';
+capRow.style.marginTop = '8px';
+capRow.innerHTML = `<button data-cap="60">60 FPS</button><button data-cap="90">90 FPS</button><button data-cap="120">120 FPS</button>`;
+$('tabGfx').appendChild(capRow);
+
+const origRaf = window.requestAnimationFrame.bind(window);
+window.requestAnimationFrame = (cb: FrameRequestCallback): number =>
+  origRaf((now) => {
+    if (fpsCap < 120 && now - lastFrameT < 1000 / fpsCap - 1.5) {
+      window.requestAnimationFrame(cb);
+      return;
+    }
+    lastFrameT = now;
+    cb(now);
+  });
+
+capRow.addEventListener('click', (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-cap]');
+  if (!b) return;
+  fpsCap = Number(b.dataset.cap);
+  capRow.querySelectorAll('button').forEach((x) => {
+    x.style.background = x === b ? '#c84b2a' : '';
+  });
+});
+dSet.style.background = 'linear-gradient(180deg,#151921f2,#0d1016f7)';
+dSet.style.borderLeft = '1px solid #ffffff22';
+dSet.style.padding = '12px';
+
+const tabBar = dSet.querySelector<HTMLElement>('.row');
+if (tabBar) {
+  tabBar.style.cssText = 'display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:8px 0 12px';
+  const names: Record<string, string> = { gfx: 'Графика', hud: 'Управление', adm: 'Админ' };
+  const paintTabs = (active: string): void => {
+    tabBar.querySelectorAll<HTMLButtonElement>('button[data-st]').forEach((b) => {
+      const k = b.dataset.st || '';
+      if (names[k]) b.textContent = names[k];
+      b.style.cssText = `padding:8px 6px;border-radius:8px;border:1px solid ${k === active ? '#e06d3b' : '#ffffff24'};background:${k === active ? '#c84b2a' : '#1d232e'};color:#fff;font-weight:600`;
+    });
+  };
+  paintTabs('gfx');
+  tabBar.addEventListener('click', (e) => {
+    const k = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-st]')?.dataset.st;
+    if (k) paintTabs(k);
+  });
+}
+
+const addLbl = (parent: HTMLElement, before: Element | null, text: string): void => {
+  if (!before) return;
+  const el = document.createElement('div');
+  el.textContent = text;
+  el.style.cssText = 'margin:10px 0 4px;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:#9aa6b8';
+  parent.insertBefore(el, before);
+};
+
+const tabGfx = $('tabGfx');
+addLbl(tabGfx, tabGfx.querySelector('button[data-pr]')?.parentElement ?? null, 'Графика');
+addLbl(tabGfx, tabGfx.querySelector('button[data-fog]')?.parentElement ?? null, 'Туман');
+addLbl(tabGfx, $('tFps'), 'Счётчик кадров');
+addLbl(tabGfx, distWrap, 'Прорисовка');
+addLbl(tabGfx, capRow, 'Лимит FPS');
+
+const tabHud = $('tabHud');
+addLbl(tabHud, $('hudTarget'), 'Кнопка на экране');
+addLbl(tabHud, tabHud.querySelector('button[data-mv]')?.parentElement ?? null, 'Сдвиг');
+addLbl(tabHud, tabHud.querySelector('button[data-sc]')?.parentElement ?? null, 'Размер');
+addLbl(tabHud, sensBox, 'Чувствительность');
+
+const tabAdm = $('tabAdm');
+addLbl(tabAdm, $('admAuth'), 'Доступ');
+addLbl(tabAdm, $('admFly'), 'Режим');
+addLbl(tabAdm, $('admItem').parentElement, 'Выдача предмета');
+addLbl(tabAdm, $('admX').parentElement, 'Телепорт по координатам');
+addLbl(tabAdm, $('admBot').parentElement, 'Боты');
