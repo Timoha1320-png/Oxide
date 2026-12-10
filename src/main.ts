@@ -1165,11 +1165,11 @@ button:active{background:#555c}
 #zoneL,#zoneR{z-index:1}
 #menu,#bar,#bSprint,#bAttack,#bUse,#bJump,#hotbar{z-index:10}
 #menu{flex-direction:row;flex-wrap:wrap;justify-content:flex-end;max-width:62vw}
-#menu button{padding:6px 9px;font-size:12px}
+#menu button{padding:6px 9px;font-size:12px;touch-action:manipulation}
 #chatrow,#dead{z-index:20}
-#chatrow input{touch-action:manipulation}
+#chatrow input,#dead button{touch-action:manipulation}
 .drawer,#panel{z-index:30;touch-action:pan-y;-webkit-overflow-scrolling:touch}
-`;
+';
 document.head.appendChild(styleEl);
 let vpMeta = document.querySelector('meta[name=viewport]');
 if (!vpMeta) {
