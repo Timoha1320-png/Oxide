@@ -101,6 +101,16 @@ const EDGE: [number, number][] = [
   [-1, 0],
 ];
 
+// Единые хитбоксы (сферы относительно pos сущности) — и для луча, и для снарядов
+const HITBOX = {
+  botHead: { y: 1.65, r: 0.28 },
+  botTorso: { y: 1.1, r: 0.48 },
+  botLegs: { y: 0.5, r: 0.45 },
+  boar: { y: 0.65, r: 0.75 },
+  barrel: { y: 0.5, r: 0.55 },
+} as const;
+const PROJ_STEP = 0.5;
+
 const clamp = (v: number, a: number, b: number): number => Math.max(a, Math.min(b, v));
 function hash01(n: number): number {
   const s = Math.sin(n * 12.9898 + 78.233) * 43758.5453;
@@ -108,6 +118,7 @@ function hash01(n: number): number {
 }
 const cellKey = (cx: number, cz: number): number => (cx + 4096) * 8192 + (cz + 4096);
 const nameRu = (id: ItemId): string => ITEM_NAME_RU[id] ?? id;
+const escHtml = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
 
 // ───────────── Мир ─────────────
 const gen = generateWorld();
@@ -199,6 +210,72 @@ function nodesNear(x: number, z: number, r: number): ResourceNode[] {
   return out;
 }
 
+// ───────────── Заправка: общие размеры для мешей и коллизий ─────────────
+interface GasPart {
+  x: number;
+  y: number;
+  z: number;
+  sx: number;
+  sy: number;
+  sz: number;
+  color: number;
+  round?: boolean;
+}
+const GAS = {
+  shopW: 8,
+  shopD: 6,
+  shopH: 3.2,
+  shopZ: -10,
+  wall: 0.3,
+  doorW: 2,
+  doorH: 2.4,
+  canW: 12,
+  canD: 8,
+  canY: 4.5,
+  canT: 0.4,
+  colS: 0.4,
+  colX: 5,
+  colZ: 3,
+};
+function buildGasParts(): GasPart[] {
+  const s = GAS;
+  const out: GasPart[] = [];
+  const add = (x: number, y: number, z: number, sx: number, sy: number, sz: number, color: number, round = false): void => {
+    out.push({ x, y, z, sx, sy, sz, color, round });
+  };
+  const wallCol = 0xe3e0d0;
+  const zf = s.shopZ + s.shopD / 2 - s.wall / 2;
+  const zb = s.shopZ - s.shopD / 2 + s.wall / 2;
+  const segW = (s.shopW - s.doorW) / 2;
+  const segX = s.doorW / 2 + segW / 2;
+  // магазин: стены с проёмом, перемычка, крыша
+  add(0, s.shopH / 2, zb, s.shopW, s.shopH, s.wall, wallCol);
+  add(-s.shopW / 2 + s.wall / 2, s.shopH / 2, s.shopZ, s.wall, s.shopH, s.shopD, wallCol);
+  add(s.shopW / 2 - s.wall / 2, s.shopH / 2, s.shopZ, s.wall, s.shopH, s.shopD, wallCol);
+  add(-segX, s.shopH / 2, zf, segW, s.shopH, s.wall, wallCol);
+  add(segX, s.shopH / 2, zf, segW, s.shopH, s.wall, wallCol);
+  add(0, s.doorH + (s.shopH - s.doorH) / 2, zf, s.doorW, s.shopH - s.doorH, s.wall, wallCol);
+  add(0, s.shopH + 0.15, s.shopZ, s.shopW + 0.4, 0.3, s.shopD + 0.4, 0xb9b5a4);
+  // прилавок и стеллажи
+  add(2.6, 0.5, s.shopZ + 1, 2.6, 1.0, 0.8, 0x8a5a2b);
+  add(2.6, 1.04, s.shopZ + 1, 2.8, 0.08, 1.0, 0x3d3d3d);
+  add(-3.2, 0.9, s.shopZ, 0.7, 1.8, 3.2, 0x7a5230);
+  add(0, 0.8, s.shopZ - 1.8, 3.0, 1.6, 0.6, 0x7a5230);
+  // навес и колонны
+  add(0, s.canY, 0, s.canW, s.canT, s.canD, 0xd8d8d8);
+  const colH = s.canY - s.canT / 2;
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) add(sx * s.colX, colH / 2, sz * s.colZ, s.colS, colH, s.colS, 0x888888, true);
+  }
+  // колонки (бензоколонки)
+  for (const sx of [-1, 1]) {
+    add(sx * 2, 0.75, 0, 1, 1.5, 0.8, 0xc0392b);
+    add(sx * 2, 1.55, 0, 1.1, 0.1, 0.9, 0x333333);
+  }
+  return out;
+}
+const GAS_PARTS: GasPart[] = buildGasParts();
+
 // ───────────── Коллайдеры построек ─────────────
 interface Box {
   x0: number;
@@ -256,6 +333,14 @@ function boxAt(cx: number, cy: number, cz: number, sx: number, sy: number, sz: n
   };
 }
 
+function addPoiSolids(): void {
+  for (const p of world.pois) {
+    if (p.kind !== 'gas_station') continue;
+    const gy = getHeight(p.pos.x, p.pos.z);
+    for (const g of GAS_PARTS) addSolid(boxAt(p.pos.x + g.x, gy + g.y, p.pos.z + g.z, g.sx, g.sy, g.sz));
+  }
+}
+
 function rebuildColliders(): void {
   const last = world.pieces[world.pieces.length - 1];
   const sig = `${world.pieces.length}:${last ? last.id : 0}:${world.doors.length}`;
@@ -263,6 +348,7 @@ function rebuildColliders(): void {
   colliderSig = sig;
   solidGrid.clear();
   surfGrid.clear();
+  addPoiSolids();
   for (const p of world.pieces) {
     const cx = p.gx * G + G / 2;
     const cz = p.gz * G + G / 2;
@@ -383,10 +469,26 @@ function raycastSolid(o: THREE.Vector3, d: THREE.Vector3, max: number): number |
   return null;
 }
 
+// Мелкий шаг вдоль отрезка снаряда (стены 0.2–0.3 м не пролетаются насквозь)
+function solidAlong(o: THREE.Vector3, d: THREE.Vector3, len: number): number | null {
+  const n = Math.max(1, Math.ceil(len / 0.1));
+  for (let i = 1; i <= n; i++) {
+    const t = (len * i) / n;
+    const x = o.x + d.x * t;
+    const y = o.y + d.y * t;
+    const z = o.z + d.z * t;
+    if (y < getHeight(x, z) || pointInSolid(x, y, z)) return t;
+  }
+  return null;
+}
+
 // ───────────── Рендер ─────────────
-const renderer = new THREE.WebGLRenderer({ antialias: (window.devicePixelRatio || 1) < 2, powerPreference: 'high-performance' });
+const dprNow = window.devicePixelRatio || 1;
+const gfx = { pr: dprNow >= 2 ? 2 : dprNow >= 1.5 ? 1.5 : 1, view: 5, fog: true };
+
+const renderer = new THREE.WebGLRenderer({ antialias: dprNow < 2, powerPreference: 'high-performance' });
 renderer.shadowMap.enabled = false;
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.setPixelRatio(gfx.pr);
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.domElement.id = 'game';
 document.body.appendChild(renderer.domElement);
@@ -398,12 +500,21 @@ scene.add(camera);
 const SKY_DAY = new THREE.Color(0x8ec9ff);
 const SKY_NIGHT = new THREE.Color(0x0e1633);
 scene.background = SKY_DAY.clone();
-scene.fog = new THREE.Fog(0x8ec9ff, 140, 400);
+const fog = new THREE.Fog(0x8ec9ff, 140, 380);
+scene.fog = fog;
 const hemi = new THREE.HemisphereLight(0xdfeaff, 0x5a5a44, 1);
 scene.add(hemi);
 const sun = new THREE.DirectionalLight(0xfff2d6, 1);
 sun.position.set(80, 150, 40);
 scene.add(sun);
+
+function applyGfx(): void {
+  renderer.setPixelRatio(gfx.pr);
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  fog.near = gfx.view * 28;
+  fog.far = gfx.view * 76;
+  scene.fog = gfx.fog ? fog : null;
+}
 
 window.addEventListener('resize', () => {
   renderer.setSize(window.innerWidth, window.innerHeight);
@@ -419,7 +530,7 @@ function applyDayNight(): { phase: string; remaining: number } {
   sun.intensity = 0.9 * d.light;
   const sky = scene.background as THREE.Color;
   sky.copy(SKY_NIGHT).lerp(SKY_DAY, k);
-  (scene.fog as THREE.Fog).color.copy(sky);
+  fog.color.copy(sky);
   return { phase: d.phase, remaining: d.remaining };
 }
 
@@ -570,13 +681,12 @@ function makePoiMesh(p: Poi): THREE.Object3D {
       }
       break;
     case 'gas_station':
-      g.add(mk(boxGeo(12, 0.4, 8), 0xd8d8d8, 0, 4.5, 0));
-      for (const [x, z] of [[-5, -3], [5, -3], [-5, 3], [5, 3]] as const) {
-        g.add(mk(new THREE.CylinderGeometry(0.2, 0.2, 4.3, 8), 0x888888, x, 2.15, z));
+      for (const part of GAS_PARTS) {
+        const geo = part.round
+          ? new THREE.CylinderGeometry(part.sx / 2, part.sx / 2, part.sy, 8)
+          : boxGeo(part.sx, part.sy, part.sz);
+        g.add(mk(geo, part.color, part.x, part.y, part.z));
       }
-      g.add(mk(boxGeo(7, 3, 5), 0xe3e0d0, 0, 1.5, -9));
-      g.add(mk(boxGeo(1, 1.5, 0.8), 0xc0392b, -2, 0.75, 0));
-      g.add(mk(boxGeo(1, 1.5, 0.8), 0xc0392b, 2, 0.75, 0));
       break;
     case 'lumberjack':
       g.add(mk(boxGeo(7, 3, 5), 0x7a5230, 0, 1.5, 0));
@@ -609,6 +719,59 @@ function makePoiMesh(p: Poi): THREE.Object3D {
   return g;
 }
 
+// ───────────── Модели оружия (общие для рук игрока и ботов) ─────────────
+function buildWeapon(id: ItemId | null): THREE.Group {
+  const g = new THREE.Group();
+  const cyl = (r: number, l: number, col: number, x: number, y: number, z: number, rx = 0): THREE.Mesh => {
+    const m = mk(new THREE.CylinderGeometry(r, r, l, 8), col, x, y, z);
+    m.rotation.x = rx;
+    return m;
+  };
+  switch (id) {
+    case 'stone_axe':
+    case 'iron_axe':
+      g.add(cyl(0.025, 0.6, 0x5a3a1e, 0, 0.1, 0));
+      g.add(mk(boxGeo(0.28, 0.12, 0.05), id === 'iron_axe' ? 0x9aa4ad : 0x8d9096, 0.1, 0.32, 0));
+      break;
+    case 'stone_pickaxe':
+    case 'iron_pickaxe':
+      g.add(cyl(0.025, 0.6, 0x5a3a1e, 0, 0.1, 0));
+      g.add(mk(boxGeo(0.45, 0.07, 0.05), id === 'iron_pickaxe' ? 0x9aa4ad : 0x8d9096, 0, 0.4, 0));
+      break;
+    case 'mallet':
+      g.add(cyl(0.025, 0.55, 0x5a3a1e, 0, 0.1, 0));
+      g.add(mk(boxGeo(0.22, 0.14, 0.14), 0x6b4423, 0, 0.4, 0));
+      break;
+    case 'bow': {
+      const arc = mk(new THREE.TorusGeometry(0.35, 0.025, 6, 16, Math.PI), 0x7a4e24, 0, 0.1, 0);
+      g.add(arc);
+      break;
+    }
+    case 'revolver':
+      g.add(mk(boxGeo(0.06, 0.1, 0.3), 0x333338, 0, 0, 0));
+      g.add(mk(boxGeo(0.05, 0.14, 0.07), 0x5a3a1e, 0, -0.1, 0.1));
+      break;
+    case 'ak':
+      g.add(mk(boxGeo(0.07, 0.1, 0.8), 0x2b2b30, 0, 0, 0));
+      g.add(mk(boxGeo(0.06, 0.2, 0.1), 0x5a3a1e, 0, -0.14, 0.05));
+      break;
+    case 'rifle':
+      g.add(mk(boxGeo(0.06, 0.08, 1.0), 0x3a2f24, 0, 0, 0));
+      break;
+    case 'launcher': {
+      const t = cyl(0.08, 0.9, 0x4b5a3a, 0, 0, 0, Math.PI / 2);
+      g.add(t);
+      break;
+    }
+    default: {
+      const m = mk(gRockSm, id ? 0x8d9096 : 0xe0b48f, 0, 0, 0);
+      m.scale.setScalar(0.18);
+      g.add(m);
+    }
+  }
+  return g;
+}
+
 // ───────────── Существа ─────────────
 const gCap = (r: number, l: number): THREE.CapsuleGeometry => new THREE.CapsuleGeometry(r, l, 4, 8);
 const gTorso = gCap(0.27, 0.5);
@@ -625,6 +788,8 @@ interface HumanRig {
   armR: THREE.Object3D;
   helm: THREE.Mesh;
   chest: THREE.Mesh;
+  weaponId: string;
+  weapon: THREE.Object3D | null;
   phase: number;
   last: THREE.Vector3;
 }
@@ -655,7 +820,7 @@ function makeHuman(id: number): THREE.Group {
   chest.scale.set(1.1, 1, 1.15);
   chest.visible = false;
   g.add(chest);
-  const rig: HumanRig = { legL, legR, armL, armR, helm, chest, phase: 0, last: new THREE.Vector3() };
+  const rig: HumanRig = { legL, legR, armL, armR, helm, chest, weaponId: '', weapon: null, phase: 0, last: new THREE.Vector3() };
   g.userData.rig = rig;
   return g;
 }
@@ -704,6 +869,32 @@ function armorColor(id: ItemId | null): number {
   return id.startsWith('iron') ? 0x9aa4ad : 0x7a4a24;
 }
 
+// Кэш моделей оружия ботов: прототип строится один раз, на бота — клон (геометрия/материалы общие)
+const RANGED_WEAPONS = new Set<string>(['ak', 'rifle', 'revolver', 'bow', 'launcher']);
+const botWeaponProto = new Map<string, THREE.Object3D>();
+function botWeaponModel(id: string): THREE.Object3D {
+  let proto = botWeaponProto.get(id);
+  if (!proto) {
+    proto = new THREE.Group();
+    const w = new THREE.Group();
+    w.add(buildWeapon(id as ItemId));
+    if (RANGED_WEAPONS.has(id)) {
+      w.rotation.x = Math.PI / 2;
+      w.position.set(0, -0.75, 0.05);
+    } else {
+      w.position.set(0, -0.5, 0.05);
+    }
+    proto.add(w);
+    botWeaponProto.set(id, proto);
+  }
+  return proto.clone();
+}
+// Поле оружия бота читаем без привязки к типу (контракт ./types не меняем)
+function botWeaponId(b: BotEntity): string {
+  const r = b as unknown as { weapon?: string | null; held?: string | null };
+  return r.weapon ?? r.held ?? '';
+}
+
 function updateBotMesh(o: THREE.Object3D, b: BotEntity, dt: number): void {
   o.position.set(b.pos.x, b.pos.y, b.pos.z);
   o.rotation.y = b.yaw;
@@ -713,6 +904,14 @@ function updateBotMesh(o: THREE.Object3D, b: BotEntity, dt: number): void {
   rig.legR.rotation.x = -s;
   rig.armL.rotation.x = -s * 0.8;
   rig.armR.rotation.x = s * 0.8;
+  const wid = botWeaponId(b);
+  if (rig.weaponId !== wid) {
+    if (rig.weapon) rig.armR.remove(rig.weapon);
+    rig.weapon = wid ? botWeaponModel(wid) : null;
+    if (rig.weapon) rig.armR.add(rig.weapon);
+    rig.weaponId = wid;
+  }
+  if (rig.weapon && RANGED_WEAPONS.has(wid)) rig.armR.rotation.x = -1.35;
   const hd = b.armor.head;
   const bd = b.armor.body;
   rig.helm.visible = !!hd;
@@ -877,7 +1076,6 @@ function syncList<T extends { id: number }>(
 // ───────────── Террейн ─────────────
 const CHUNK = 64;
 const SEG = 32;
-const VIEW_CH = 5;
 const terrainMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
 const chunkMap = new Map<string, THREE.Mesh>();
 const cWater = new THREE.Color(COLORS.WATER).multiplyScalar(0.75);
@@ -949,12 +1147,13 @@ function buildChunk(cx: number, cz: number): THREE.Mesh {
 
 let chunkBudget = 0;
 function updateChunks(): void {
+  const view = gfx.view;
   const pcx = Math.floor(player.pos.x / CHUNK);
   const pcz = Math.floor(player.pos.z / CHUNK);
   chunkBudget = 3;
   const wanted: [number, number, number][] = [];
-  for (let dx = -VIEW_CH; dx <= VIEW_CH; dx++) {
-    for (let dz = -VIEW_CH; dz <= VIEW_CH; dz++) {
+  for (let dx = -view; dx <= view; dx++) {
+    for (let dz = -view; dz <= view; dz++) {
       const cx = pcx + dx;
       const cz = pcz + dz;
       if (Math.abs(cx * CHUNK + CHUNK / 2) > MAP_HALF + CHUNK || Math.abs(cz * CHUNK + CHUNK / 2) > MAP_HALF + CHUNK) continue;
@@ -972,7 +1171,7 @@ function updateChunks(): void {
   }
   for (const [k, m] of chunkMap) {
     const [sx, sz] = k.split(',').map(Number) as [number, number];
-    if (Math.abs(sx - pcx) > VIEW_CH + 2 || Math.abs(sz - pcz) > VIEW_CH + 2) {
+    if (Math.abs(sx - pcx) > view + 2 || Math.abs(sz - pcz) > view + 2) {
       layer.chunks.remove(m);
       m.geometry.dispose();
       chunkMap.delete(k);
@@ -996,98 +1195,9 @@ function makeHeld(id: ItemId | null): THREE.Group {
   const cached = heldCache.get(key);
   if (cached) return cached;
   const g = new THREE.Group();
-  const cyl = (r: number, l: number, col: number, x: number, y: number, z: number, rx = 0): THREE.Mesh => {
-    const m = mk(new THREE.CylinderGeometry(r, r, l, 8), col, x, y, z);
-    m.rotation.x = rx;
-    return m;
-  };
-  switch (id) {
-    case 'stone_axe':
-    case 'iron_axe':
-      g.add(cyl(0.025, 0.6, 0x5a3a1e, 0, 0.1, 0));
-      g.add(mk(boxGeo(0.28, 0.12, 0.05), id === 'iron_axe' ? 0x9aa4ad : 0x8d9096, 0.1, 0.32, 0));
-      break;
-    case 'stone_pickaxe':
-    case 'iron_pickaxe':
-      g.add(cyl(0.025, 0.6, 0x5a3a1e, 0, 0.1, 0));
-      g.add(mk(boxGeo(0.45, 0.07, 0.05), id === 'iron_pickaxe' ? 0x9aa4ad : 0x8d9096, 0, 0.4, 0));
-      break;
-    case 'mallet':
-      g.add(cyl(0.025, 0.55, 0x5a3a1e, 0, 0.1, 0));
-      g.add(mk(boxGeo(0.22, 0.14, 0.14), 0x6b4423, 0, 0.4, 0));
-      break;
-    case 'bow': {
-      const arc = mk(new THREE.TorusGeometry(0.35, 0.025, 6, 16, Math.PI), 0x7a4e24, 0, 0.1, 0);
-      g.add(arc);
-      break;
-    }
-    case 'revolver':
-      g.add(mk(boxGeo(0.06, 0.1, 0.3), 0x333338, 0, 0, 0));
-      g.add(mk(boxGeo(0.05, 0.14, 0.07), 0x5a3a1e, 0, -0.1, 0.1));
-      break;
-    case 'ak':
-      g.add(mk(boxGeo(0.07, 0.1, 0.8), 0x2b2b30, 0, 0, 0));
-      g.add(mk(boxGeo(0.06, 0.2, 0.1), 0x5a3a1e, 0, -0.14, 0.05));
-      break;
-    case 'rifle':
-      g.add(mk(boxGeo(0.06, 0.08, 1.0), 0x3a2f24, 0, 0, 0));
-      break;
-    case 'launcher': {
-      const t = cyl(0.08, 0.9, 0x4b5a3a, 0, 0, 0, Math.PI / 2);
-      g.add(t);
-      break;
-    }
-    default:
-      g.add(mk(gRockSm, id ? 0x8d9096 : 0xe0b48f, 0, 0, 0)).scale.setScalar(0.18);
-  }
+  g.add(buildWeapon(id));
   g.position.set(0.32, -0.3, -0.55);
-    if (id === 'stone_axe' || id === 'iron_axe' || id === 'bow' || id === 'revolver' || id === 'ak' || id === 'rifle') {
-    g.clear();
-    const box = (w: number, h: number, d: number, col: number, x: number, y: number, z: number, rx = 0, ry = 0, rz = 0): void => {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshLambertMaterial({ color: col }));
-      m.position.set(x, y, z);
-      m.rotation.set(rx, ry, rz);
-      g.add(m);
-    };
-    if (id === 'stone_axe' || id === 'iron_axe') {
-      const head = id === 'iron_axe' ? 0x8f98a3 : 0x7a7670;
-      box(0.045, 0.56, 0.055, 0x6f4a2b, 0, 0.16, 0, 0.08, 0, 0);
-      box(0.055, 0.07, 0.07, 0x3b2c20, 0, 0.39, 0);
-      box(0.04, 0.12, 0.16, head, 0, 0.4, 0.07);
-      box(0.024, 0.15, 0.07, id === 'iron_axe' ? 0xbec6cf : 0x97928b, 0, 0.4, 0.16, 0.12, 0, 0);
-    } else if (id === 'bow') {
-      box(0.032, 0.36, 0.04, 0x764f2d, 0, 0.18, 0);
-      box(0.028, 0.36, 0.034, 0x865b35, 0, 0.5, -0.07, -0.38, 0, 0);
-      box(0.028, 0.36, 0.034, 0x865b35, 0, -0.14, -0.07, 0.38, 0, 0);
-      box(0.008, 0.88, 0.008, 0xd8d2c2, 0, 0.18, -0.15);
-      box(0.012, 0.012, 0.62, 0x9b7444, 0.02, 0.2, 0.08);
-    } else if (id === 'revolver') {
-      box(0.042, 0.14, 0.06, 0x5c3b22, 0, 0.06, -0.06, 0.24, 0, 0);
-      box(0.052, 0.075, 0.17, 0x34383e, 0, 0.15, 0.02);
-      box(0.072, 0.072, 0.075, 0x555b64, 0, 0.15, 0.03);
-      box(0.032, 0.036, 0.22, 0x26292e, 0, 0.165, 0.19);
-      box(0.012, 0.022, 0.016, 0xd99b38, 0, 0.192, 0.28);
-    } else if (id === 'ak') {
-      box(0.048, 0.11, 0.24, 0x7b4926, 0, 0.11, -0.22, -0.08, 0, 0);
-      box(0.04, 0.12, 0.055, 0x6a3d20, 0, 0.06, -0.06, 0.22, 0, 0);
-      box(0.058, 0.08, 0.32, 0x2b2f36, 0, 0.15, 0.05);
-      box(0.052, 0.062, 0.2, 0x8a532c, 0, 0.142, 0.27);
-      box(0.044, 0.21, 0.068, 0x9c4e24, 0, 0.02, 0.13, 0.26, 0, 0);
-      box(0.024, 0.024, 0.26, 0x1f2227, 0, 0.16, 0.46);
-      box(0.022, 0.02, 0.17, 0x353a42, 0, 0.188, 0.38);
-      box(0.014, 0.032, 0.018, 0x1f2227, 0, 0.192, 0.56);
-    } else if (id === 'rifle') {
-      box(0.048, 0.11, 0.28, 0x664329, 0, 0.11, -0.22, -0.04, 0, 0);
-      box(0.056, 0.072, 0.44, 0x734c30, 0, 0.142, 0.12);
-      box(0.05, 0.065, 0.22, 0x2b2f36, 0, 0.165, 0.04);
-      box(0.026, 0.026, 0.36, 0x1f2227, 0, 0.17, 0.5);
-      box(0.044, 0.044, 0.24, 0x1c1f24, 0, 0.228, 0.07);
-      box(0.02, 0.03, 0.02, 0x383d45, 0, 0.198, 0.01);
-      box(0.02, 0.03, 0.02, 0x383d45, 0, 0.198, 0.13);
-    }
-  }
-
-    g.rotation.y = id === 'stone_axe' || id === 'iron_axe' ? -Math.PI / 2 : -0.15;
+  g.rotation.y = -0.15;
   heldCache.set(key, g);
   return g;
 }
@@ -1123,6 +1233,7 @@ let lastSelId = '';
 let hurtT = 0;
 let lastHp = player.hp;
 let hitT = 0;
+let lastDeathPos: { x: number; z: number } | null = null;
 const nodeRespawn = new Map<number, number>();
 const barrelRespawn = new Map<number, number>();
 const barrelMax = new Map<number, number>();
@@ -1170,7 +1281,7 @@ html,body{margin:0;position:fixed;inset:0;width:100%;height:100%;overflow:hidden
 #game{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
 #ui{position:fixed;inset:0;pointer-events:none;z-index:5;font-size:13px}
 #ui .pb{pointer-events:auto;touch-action:none}
-#zoneL,#zoneR{position:absolute;top:0;bottom:0}
+#zoneL,#zoneR{position:absolute;top:0;bottom:0;z-index:1}
 #zoneL{left:0;width:45%}#zoneR{right:0;width:55%}
 #joy{position:absolute;width:112px;height:112px;margin:-56px 0 0 -56px;border-radius:50%;border:2px solid #fff6;background:#ffffff18;display:none}
 #knob{position:absolute;left:36px;top:36px;width:40px;height:40px;border-radius:50%;background:#fffa}
@@ -1184,7 +1295,8 @@ html,body{margin:0;position:fixed;inset:0;width:100%;height:100%;overflow:hidden
 #toast{position:absolute;left:50%;top:22%;transform:translateX(-50%);background:#000a;padding:6px 14px;border-radius:12px;opacity:0;transition:opacity .25s;white-space:nowrap}
 button{font:inherit;color:#fff;background:#222c;border:1px solid #fff5;border-radius:10px;padding:8px 12px}
 button:active{background:#555c}
-#menu{position:absolute;right:calc(10px + env(safe-area-inset-right));top:calc(10px + env(safe-area-inset-top));display:flex;flex-direction:column;gap:6px}
+button.on{background:#2a8a3acc}
+#menu{position:absolute;right:calc(10px + env(safe-area-inset-right));top:calc(10px + env(safe-area-inset-top));display:flex;flex-direction:row;flex-wrap:wrap;justify-content:flex-end;gap:6px;max-width:62vw}
 #bSprint{position:absolute;left:calc(16px + env(safe-area-inset-left));bottom:calc(86px + env(safe-area-inset-bottom))}
 #bSprint.on{background:#2a8a3acc}
 #bAttack{position:absolute;right:calc(20px + env(safe-area-inset-right));bottom:calc(96px + env(safe-area-inset-bottom));width:84px;height:84px;border-radius:50%;background:#c33a;font-size:15px}
@@ -1195,26 +1307,27 @@ button:active{background:#555c}
 .slot b{display:block;padding-top:8px;font-weight:600;line-height:1.1}
 .slot i{position:absolute;right:3px;bottom:1px;font-style:normal;font-size:10px;color:#ffd}
 .slot.sel{border-color:#ffd23a;background:#554a1aaa}
-.drawer{position:absolute;top:0;bottom:0;width:min(86vw,370px);background:#101820ee;padding:12px;overflow:auto;transition:transform .2s;pointer-events:auto}
+.drawer{position:fixed;top:0;bottom:0;z-index:30;width:min(86vw,370px);background:#101820ee;padding:calc(12px + env(safe-area-inset-top)) 12px calc(12px + env(safe-area-inset-bottom));overflow:auto;transition:transform .2s;pointer-events:auto;touch-action:pan-y;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
 #dBag{left:0;transform:translateX(-105%)}#dMap{right:0;transform:translateX(105%)}
-.drawer.open{transform:none}
+#dSet{left:0;transform:translateX(-105%);width:min(74vw,340px)}
+#ui .drawer.open{transform:none}
+.drawer h3,.drawer h4{margin:8px 0 4px}
+.drawer input,.drawer select{font-size:16px;padding:6px 8px;border-radius:8px;border:1px solid #fff5;background:#000c;color:#fff;min-width:0;-webkit-user-select:text;user-select:text}
+#aKey{flex:1}#aX,#aZ{width:84px}#aItem,#aBot{flex:1}
 .grid{display:grid;grid-template-columns:repeat(5,48px);gap:4px;margin:8px 0}
-.row{display:flex;gap:4px;margin:6px 0}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin:6px 0}
 #craft button{display:block;width:100%;margin:3px 0;text-align:left;font-size:12px}
 #craft button:disabled{opacity:.4}
 #mapc{width:100%;background:#000;border-radius:8px}
-#panel{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:#101820ee;padding:12px;border-radius:14px;display:none;pointer-events:auto;max-width:94vw}
+#panel{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:#101820ee;padding:12px;border-radius:14px;display:none;pointer-events:auto;max-width:94vw;z-index:30;touch-action:pan-y;-webkit-overflow-scrolling:touch}
 #bar{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(64px + env(safe-area-inset-bottom));display:none;gap:5px;flex-wrap:wrap;justify-content:center;max-width:92vw}
-#chatrow{position:absolute;left:8px;right:8px;top:calc(8px + env(safe-area-inset-top));display:none;gap:6px;z-index:9}
+#chatrow{position:absolute;left:8px;right:8px;top:calc(8px + env(safe-area-inset-top));display:none;gap:6px}
 #chatrow input{flex:1;font-size:16px;padding:8px;border-radius:8px;border:1px solid #fff5;background:#000c;color:#fff;-webkit-user-select:text;user-select:text}
 #dead{position:absolute;inset:0;background:#400c;display:none;flex-direction:column;align-items:center;justify-content:center;gap:14px;font-size:22px;pointer-events:auto}
-#zoneL,#zoneR{z-index:1}
 #menu,#bar,#bSprint,#bAttack,#bUse,#bJump,#hotbar{z-index:10}
-#menu{flex-direction:row;flex-wrap:wrap;justify-content:flex-end;max-width:62vw}
 #ui #menu button{padding:6px 9px;font-size:12px;touch-action:manipulation}
 #chatrow,#dead{z-index:20}
 #chatrow input,#dead button{touch-action:manipulation}
-.drawer,#panel{z-index:30;touch-action:pan-y;-webkit-overflow-scrolling:touch}
 `;
 document.head.appendChild(styleEl);
 let vpMeta = document.querySelector('meta[name=viewport]');
@@ -1239,18 +1352,53 @@ ui.innerHTML = `
 <div id="cross"></div><div id="hitm"></div><div id="hurt"></div>
 <div id="hpw"><div id="hpf"></div><span id="hpt"></span></div>
 <div id="clock"></div><div id="chatlog"></div><div id="toast"></div>
-<div id="menu"><button class="pb" id="bBag">Рюкзак</button><button class="pb" id="bMap">Карта</button><button class="pb" id="bChat">Чат</button><button class="pb" id="bBuild">Стройка</button></div>
+<div id="menu"><button class="pb" id="bBag">Рюкзак</button><button class="pb" id="bMap">Карта</button><button class="pb" id="bChat">Чат</button><button class="pb" id="bBuild">Стройка</button><button class="pb" id="bSet">Меню</button></div>
 <button class="pb" id="bSprint">Спринт: выкл</button>
 <button class="pb" id="bAttack">Удар</button><button class="pb" id="bUse">E</button><button class="pb" id="bJump">↑</button>
 <div id="bar"><button class="pb" id="bKind"></button><button class="pb" id="bRot">Поворот</button><button class="pb" id="bLvU">Этаж ▲</button><button class="pb" id="bLvD">Этаж ▼</button><button class="pb" id="bPlace">Поставить</button><button class="pb" id="bUpg">Улучшить</button></div>
 <div id="hotbar"></div>
 <div id="dBag" class="drawer"><h3>Рюкзак</h3><div class="row" id="armorRow"></div><div class="grid" id="bpGrid"></div><button id="bDrop">Выбросить выбранное</button><h3>Крафт</h3><div id="craft"></div></div>
 <div id="dMap" class="drawer"><h3>Карта</h3><canvas id="mapc" width="320" height="320"></canvas></div>
+<div id="dSet" class="drawer">
+<h3>Меню</h3>
+<div id="fpsT">FPS: —</div>
+<h4>Графика</h4>
+<div class="row" id="gPr"><span>Разрешение:</span><button data-pr="1">1×</button><button data-pr="1.5">1.5×</button><button data-pr="2">2×</button></div>
+<div class="row" id="gView"><span>Дальность:</span><button data-view="3">3</button><button data-view="4">4</button><button data-view="5">5</button><button data-view="6">6</button></div>
+<div class="row"><button id="gFog">Туман: вкл</button></div>
+<h4>Кнопки</h4>
+<div class="row"><select id="sBtn"></select></div>
+<div class="row"><button data-k="l">←</button><button data-k="r">→</button><button data-k="u">↑</button><button data-k="d">↓</button></div>
+<div class="row"><button data-k="m">Масштаб −</button><button data-k="p">Масштаб +</button></div>
+<div class="row"><button id="kReset">Сброс</button></div>
+<div id="kInfo"></div>
+<h4>Админ</h4>
+<div class="row" id="aLoginRow"><input id="aKey" type="password" placeholder="Ключ" autocomplete="off"><button id="aLogin">Войти</button></div>
+<div id="aBox" style="display:none">
+<div class="row"><button id="aFly">Полёт: выкл</button></div>
+<div class="row"><select id="aItem"></select></div>
+<div class="row"><button data-give="1">+1</button><button data-give="10">+10</button><button data-give="64">+64</button></div>
+<div id="aPos"></div>
+<div class="row"><input id="aX" type="number" inputmode="decimal" placeholder="X"><input id="aZ" type="number" inputmode="decimal" placeholder="Z"><button id="aTp">ТП</button></div>
+<div class="row"><select id="aBot"></select></div>
+<div class="row"><button id="aToBot">К нему</button><button id="aBotHere">Ко мне</button></div>
+</div>
+<div class="row"><button id="sClose">Закрыть</button></div>
+</div>
 <div id="panel"><h3 id="pTitle"></h3><div class="grid" id="pGrid"></div><div id="pInfo"></div><button id="pFur">Вкл/Выкл</button> <button id="pClose">Закрыть</button></div>
 <div id="chatrow"><input id="chatIn" maxlength="120" placeholder="Сообщение или /команда"><button id="chatSend">→</button></div>
 <div id="dead"><div>Вы погибли</div><button id="bResp">Возродиться</button></div>`;
 document.body.appendChild(ui);
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
+
+// Тап через pointerdown (без дублирующего click) — надёжно на iPhone Safari и Android
+function onTap(el: HTMLElement, fn: () => void): void {
+  el.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    e.preventDefault();
+    fn();
+  });
+}
 
 let toastT = 0;
 function toast(t: string): void {
@@ -1274,6 +1422,7 @@ function hitMarker(): void {
 let uiSel: SlotRef | null = null;
 let bagOpen = false;
 let mapOpen = false;
+let setOpen = false;
 let panelState: { area: 'tc' | 'storage' | 'furnace' | 'bag'; id: number } | null = null;
 
 function refStack(ref: SlotRef): ItemStack | null {
@@ -1308,7 +1457,10 @@ function invTargetFor(s: ItemStack): SlotRef | null {
   const inv = player.inventory;
   for (const area of ['hotbar', 'backpack'] as const) {
     const arr = inv[area];
-    for (let i = 0; i < arr.length; i++) if (arr[i] && canMerge(arr[i]!, s)) return { area, index: i };
+    for (let i = 0; i < arr.length; i++) {
+      const cur = arr[i];
+      if (cur && canMerge(cur, s)) return { area, index: i };
+    }
   }
   for (const area of ['hotbar', 'backpack'] as const) {
     const arr = inv[area];
@@ -1322,7 +1474,10 @@ function containerTargetFor(s: ItemStack): SlotRef | null {
   if (area === 'furnace') return { area, index: s.id === FURNACE.FUEL_ITEM ? 1 : 0, containerId: id };
   const arr = containerContents(world, area, id);
   if (!arr) return null;
-  for (let i = 0; i < arr.length; i++) if (arr[i] && canMerge(arr[i]!, s)) return { area, index: i, containerId: id };
+  for (let i = 0; i < arr.length; i++) {
+    const cur = arr[i];
+    if (cur && canMerge(cur, s)) return { area, index: i, containerId: id };
+  }
   for (let i = 0; i < arr.length; i++) if (!arr[i]) return { area, index: i, containerId: id };
   return area === 'bag' ? { area, index: arr.length, containerId: id } : null;
 }
@@ -1333,14 +1488,20 @@ function onSlotTap(ref: SlotRef): void {
     if (!s) return;
     const inContainer = ref.area !== 'hotbar' && ref.area !== 'backpack' && ref.area !== 'armor';
     const to = inContainer || ref.area === 'armor' ? invTargetFor(s) : containerTargetFor(s);
-    if (to) toastResult(moveItem(world, player, ref, to));
+    if (to) {
+      toastResult(moveItem(world, player, ref, to));
+      updateCraft();
+    }
     return;
   }
   if (bagOpen || ref.area === 'armor') {
     if (!uiSel) {
       if (refStack(ref)) uiSel = ref;
     } else {
-      if (!sameRef(uiSel, ref)) toastResult(moveItem(world, player, uiSel, ref));
+      if (!sameRef(uiSel, ref)) {
+        toastResult(moveItem(world, player, uiSel, ref));
+        updateCraft();
+      }
       uiSel = null;
     }
   } else if (ref.area === 'hotbar') {
@@ -1404,6 +1565,7 @@ $('bDrop').addEventListener('click', () => {
   const ref = uiSel ?? { area: 'hotbar' as const, index: player.inventory.selected };
   toastResult(dropFromSlot(world, player, ref));
   uiSel = null;
+  updateCraft();
 });
 
 // Панель контейнера
@@ -1457,6 +1619,7 @@ function updatePanel(): void {
 
 function setBag(v: boolean): void {
   bagOpen = v;
+  if (v) setSet(false);
   $('dBag').classList.toggle('open', v);
   if (v) updateCraft();
   if (!v) {
@@ -1466,10 +1629,12 @@ function setBag(v: boolean): void {
 }
 function setMap(v: boolean): void {
   mapOpen = v;
+  if (v) setSet(false);
   $('dMap').classList.toggle('open', v);
+  if (v) drawMap();
 }
-$('bBag').addEventListener('click', () => setBag(!bagOpen));
-$('bMap').addEventListener('click', () => setMap(!mapOpen));
+onTap($('bBag'), () => setBag(!bagOpen));
+onTap($('bMap'), () => setMap(!mapOpen));
 
 // Карта
 const mapBase = document.createElement('canvas');
@@ -1517,12 +1682,33 @@ function drawMap(): void {
   }
   c.fillStyle = '#fff';
   c.font = '11px sans-serif';
+  c.lineJoin = 'round';
   for (const p of world.pois) {
     c.fillRect(mx(p.pos.x) - 3, mx(p.pos.z) - 3, 6, 6);
     c.strokeStyle = '#000';
     c.lineWidth = 3;
     c.strokeText(p.name, mx(p.pos.x) + 5, mx(p.pos.z) - 4);
     c.fillText(p.name, mx(p.pos.x) + 5, mx(p.pos.z) - 4);
+  }
+  if (lastDeathPos) {
+    const dx = mx(lastDeathPos.x);
+    const dz = mx(lastDeathPos.z);
+    const cross = (): void => {
+      c.beginPath();
+      c.moveTo(dx - 6, dz - 6);
+      c.lineTo(dx + 6, dz + 6);
+      c.moveTo(dx + 6, dz - 6);
+      c.lineTo(dx - 6, dz + 6);
+      c.stroke();
+    };
+    c.lineCap = 'round';
+    c.strokeStyle = '#000';
+    c.lineWidth = 5;
+    cross();
+    c.strokeStyle = '#ff3b3b';
+    c.lineWidth = 3;
+    cross();
+    c.lineCap = 'butt';
   }
   c.save();
   c.translate(mx(player.pos.x), mx(player.pos.z));
@@ -1546,11 +1732,21 @@ function setChat(v: boolean): void {
   if (v) $<HTMLInputElement>('chatIn').focus();
   else $<HTMLInputElement>('chatIn').blur();
 }
-$('bChat').addEventListener('click', () => setChat(!chatOpen));
+onTap($('bChat'), () => {
+  if (!chatOpen) setSet(false);
+  setChat(!chatOpen);
+});
 
 function findNamed(name: string): BotEntity | null {
   const n = name.toLowerCase();
   return world.bots.find((b) => b.name.toLowerCase() === n) ?? null;
+}
+function tpToBot(b: BotEntity): void {
+  player.pos = { x: b.pos.x + 1.5, y: b.pos.y + 0.1, z: b.pos.z };
+  ctl.vy = 0;
+}
+function bringBot(b: BotEntity): void {
+  b.pos = { x: player.pos.x + 1.5, y: player.pos.y, z: player.pos.z };
 }
 function runCommand(line: string): string {
   const [c0, ...args] = line.trim().slice(1).split(/\s+/);
@@ -1577,14 +1773,13 @@ function runCommand(line: string): string {
       }
       const b = findNamed(args.join(' '));
       if (!b) return 'Цель не найдена. /tp x z | /tp x y z | /tp <имя>';
-      player.pos = { x: b.pos.x + 1.5, y: b.pos.y + 0.1, z: b.pos.z };
-      ctl.vy = 0;
+      tpToBot(b);
       return `Телепорт к ${b.name}`;
     }
     case 'tphere': {
       const b = findNamed(args.join(' '));
       if (!b) return 'Цель не найдена';
-      b.pos = { x: player.pos.x + 1.5, y: player.pos.y, z: player.pos.z };
+      bringBot(b);
       return `${b.name} телепортирован к вам`;
     }
     case 'give': {
@@ -1627,13 +1822,222 @@ $('chatIn').addEventListener('keydown', (e) => {
 });
 $('chatIn').addEventListener('keyup', (e) => e.stopPropagation());
 
+// ───────────── Шторка «Меню» (#dSet) ─────────────
+interface BtnLayout {
+  x: number;
+  y: number;
+  s: number;
+}
+const BTN_OPTS: [string, string][] = [
+  ['bAttack', 'Удар (bAttack)'],
+  ['bUse', 'Действие E (bUse)'],
+  ['bJump', 'Прыжок (bJump)'],
+  ['bSprint', 'Спринт (bSprint)'],
+  ['menu', 'Ряд меню (menu)'],
+];
+const LS_BTN = 'ui_btn_layout_v1';
+let btnLayout: Record<string, BtnLayout> = {};
+function loadLayout(): void {
+  try {
+    const raw = localStorage.getItem(LS_BTN);
+    if (!raw) return;
+    const o = JSON.parse(raw) as Record<string, Partial<BtnLayout>>;
+    for (const [id] of BTN_OPTS) {
+      const v = o[id];
+      if (v && Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.s)) {
+        btnLayout[id] = { x: clamp(v.x!, -800, 800), y: clamp(v.y!, -800, 800), s: clamp(v.s!, 0.5, 2) };
+      }
+    }
+  } catch {
+    btnLayout = {};
+  }
+}
+function saveLayout(): void {
+  try {
+    localStorage.setItem(LS_BTN, JSON.stringify(btnLayout));
+  } catch {
+    /* localStorage недоступен — работаем без сохранения */
+  }
+}
+function applyLayout(id: string): void {
+  const el = $(id);
+  const l = btnLayout[id];
+  if (!l) {
+    el.style.transform = '';
+    el.style.transformOrigin = '';
+    return;
+  }
+  el.style.transform = `translate(${l.x}px,${l.y}px) scale(${l.s})`;
+  el.style.transformOrigin = id === 'menu' ? 'top right' : 'center';
+}
+function selBtnId(): string {
+  return $<HTMLSelectElement>('sBtn').value || 'bAttack';
+}
+function updateBtnInfo(): void {
+  const id = selBtnId();
+  const l = btnLayout[id] ?? { x: 0, y: 0, s: 1 };
+  const label = BTN_OPTS.find((o) => o[0] === id)?.[1] ?? id;
+  $('kInfo').textContent = `${label}: X ${l.x}, Y ${l.y}, масштаб ${l.s.toFixed(1)}`;
+}
+function nudgeBtn(dx: number, dy: number, ds: number): void {
+  const id = selBtnId();
+  const l = btnLayout[id] ?? { x: 0, y: 0, s: 1 };
+  l.x = clamp(l.x + dx, -800, 800);
+  l.y = clamp(l.y + dy, -800, 800);
+  l.s = clamp(Math.round((l.s + ds) * 10) / 10, 0.5, 2);
+  btnLayout[id] = l;
+  applyLayout(id);
+  saveLayout();
+  updateBtnInfo();
+}
+
+$('sBtn').innerHTML = BTN_OPTS.map(([id, label]) => `<option value="${id}">${label}</option>`).join('');
+$('aItem').innerHTML = (Object.keys(STACK_SIZE) as ItemId[]).map((i) => `<option value="${i}">${escHtml(nameRu(i))}</option>`).join('');
+loadLayout();
+for (const [id] of BTN_OPTS) applyLayout(id);
+$('sBtn').addEventListener('change', updateBtnInfo);
+
+let botSig = '';
+function refreshGfxUi(): void {
+  document.querySelectorAll<HTMLElement>('#gPr button').forEach((b) => b.classList.toggle('on', Number(b.dataset.pr) === gfx.pr));
+  document.querySelectorAll<HTMLElement>('#gView button').forEach((b) => b.classList.toggle('on', Number(b.dataset.view) === gfx.view));
+  $('gFog').textContent = `Туман: ${gfx.fog ? 'вкл' : 'выкл'}`;
+  $('gFog').classList.toggle('on', gfx.fog);
+}
+function refreshSetUi(): void {
+  const adm = player.isAdmin;
+  $('aLoginRow').style.display = adm ? 'none' : 'flex';
+  $('aBox').style.display = adm ? 'block' : 'none';
+  $('aFly').textContent = `Полёт: ${ctl.fly ? 'вкл' : 'выкл'}`;
+  $('aFly').classList.toggle('on', ctl.fly);
+  if (!adm) return;
+  $('aPos').textContent = `Вы: X ${Math.round(player.pos.x)} · Z ${Math.round(player.pos.z)}`;
+  const live = world.bots.filter((b) => b.alive);
+  const sig = live.map((b) => `${b.id}:${b.name}`).join('|');
+  if (sig !== botSig) {
+    botSig = sig;
+    const sel = $<HTMLSelectElement>('aBot');
+    const prev = sel.value;
+    sel.innerHTML = live.map((b) => `<option value="${b.id}">${escHtml(b.name)}</option>`).join('');
+    if (prev && live.some((b) => String(b.id) === prev)) sel.value = prev;
+  }
+}
+function setSet(v: boolean): void {
+  if (setOpen === v) return;
+  setOpen = v;
+  $('dSet').classList.toggle('open', v);
+  if (v) {
+    setBag(false);
+    setMap(false);
+    ctl.keys.clear();
+    ctl.joy.x = 0;
+    ctl.joy.y = 0;
+    ctl.attackHeld = false;
+    ctl.jump = false;
+    joyId = -1;
+    lookId = -1;
+    atkPtr = -1;
+    $('joy').style.display = 'none';
+    $('knob').style.transform = '';
+    refreshGfxUi();
+    updateBtnInfo();
+    botSig = '\u0000';
+    refreshSetUi();
+  }
+}
+onTap($('bSet'), () => setSet(!setOpen));
+
+function adminLogin(): void {
+  const inp = $<HTMLInputElement>('aKey');
+  const key = inp.value.trim();
+  inp.value = '';
+  if (!key) {
+    toast('Введите ключ');
+    return;
+  }
+  toast(runCommand(`/admin ${key}`));
+  botSig = '\u0000';
+  refreshSetUi();
+}
+const selBot = (): BotEntity | null => {
+  const id = Number($<HTMLSelectElement>('aBot').value);
+  return world.bots.find((b) => b.id === id && b.alive) ?? null;
+};
+$('aKey').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') adminLogin();
+});
+$('dSet').addEventListener('click', (e) => {
+  const b = (e.target as HTMLElement).closest('button');
+  if (!b) return;
+  const d = b.dataset;
+  if (d.pr) {
+    gfx.pr = Number(d.pr);
+    applyGfx();
+    refreshGfxUi();
+  } else if (d.view) {
+    gfx.view = Number(d.view);
+    applyGfx();
+    refreshGfxUi();
+  } else if (b.id === 'gFog') {
+    gfx.fog = !gfx.fog;
+    applyGfx();
+    refreshGfxUi();
+  } else if (d.k) {
+    if (d.k === 'l') nudgeBtn(-8, 0, 0);
+    else if (d.k === 'r') nudgeBtn(8, 0, 0);
+    else if (d.k === 'u') nudgeBtn(0, -8, 0);
+    else if (d.k === 'd') nudgeBtn(0, 8, 0);
+    else if (d.k === 'm') nudgeBtn(0, 0, -0.1);
+    else if (d.k === 'p') nudgeBtn(0, 0, 0.1);
+  } else if (b.id === 'kReset') {
+    btnLayout = {};
+    saveLayout();
+    for (const [id] of BTN_OPTS) applyLayout(id);
+    updateBtnInfo();
+  } else if (b.id === 'aLogin') {
+    adminLogin();
+  } else if (b.id === 'sClose') {
+    setSet(false);
+  } else if (!player.isAdmin) {
+    toast('Нужны права администратора');
+  } else if (b.id === 'aFly') {
+    toast(runCommand('/fly'));
+    refreshSetUi();
+  } else if (d.give) {
+    const id = $<HTMLSelectElement>('aItem').value as ItemId;
+    toast(giveItem(world, player, id, Number(d.give)).msg ?? 'Готово');
+  } else if (b.id === 'aTp') {
+    const xs = $<HTMLInputElement>('aX').value.trim();
+    const zs = $<HTMLInputElement>('aZ').value.trim();
+    const x = Number(xs);
+    const z = Number(zs);
+    if (!xs || !zs || !Number.isFinite(x) || !Number.isFinite(z)) toast('Введите X и Z');
+    else toast(runCommand(`/tp ${x} ${z}`));
+    refreshSetUi();
+  } else if (b.id === 'aToBot') {
+    const bot = selBot();
+    if (!bot) toast('Бот не выбран');
+    else {
+      tpToBot(bot);
+      toast(`Телепорт к ${bot.name}`);
+    }
+  } else if (b.id === 'aBotHere') {
+    const bot = selBot();
+    if (!bot) toast('Бот не выбран');
+    else {
+      bringBot(bot);
+      toast(`${bot.name} телепортирован к вам`);
+    }
+  }
+});
+
 // ───────────── Ввод ─────────────
 let joyId = -1;
 let joyOx = 0;
 let joyOy = 0;
 const zoneL = $('zoneL');
 zoneL.addEventListener('pointerdown', (e) => {
-  if (joyId !== -1) return;
+  if (joyId !== -1 || setOpen) return;
   joyId = e.pointerId;
   zoneL.setPointerCapture(e.pointerId);
   joyOx = e.clientX;
@@ -1675,7 +2079,7 @@ let lookY = 0;
 let lookMoved = 0;
 const zoneR = $('zoneR');
 zoneR.addEventListener('pointerdown', (e) => {
-  if (lookId !== -1) return;
+  if (lookId !== -1 || setOpen) return;
   lookId = e.pointerId;
   zoneR.setPointerCapture(e.pointerId);
   lookX = e.clientX;
@@ -1683,7 +2087,7 @@ zoneR.addEventListener('pointerdown', (e) => {
   lookMoved = 0;
 });
 zoneR.addEventListener('pointermove', (e) => {
-  if (e.pointerId !== lookId) return;
+  if (e.pointerId !== lookId || setOpen) return;
   const dx = e.clientX - lookX;
   const dy = e.clientY - lookY;
   lookX = e.clientX;
@@ -1703,7 +2107,7 @@ zoneR.addEventListener('pointercancel', lookEnd);
 let atkPtr = -1;
 const bAtk = $('bAttack');
 bAtk.addEventListener('pointerdown', (e) => {
-  if (atkPtr !== -1) return;
+  if (atkPtr !== -1 || setOpen) return;
   atkPtr = e.pointerId;
   bAtk.setPointerCapture(e.pointerId);
   ctl.attackHeld = true;
@@ -1716,19 +2120,26 @@ const atkEnd = (e: PointerEvent): void => {
 };
 bAtk.addEventListener('pointerup', atkEnd);
 bAtk.addEventListener('pointercancel', atkEnd);
-$('bUse').addEventListener('pointerdown', () => interact());
+$('bUse').addEventListener('pointerdown', () => {
+  if (!setOpen) interact();
+});
 $('bJump').addEventListener('pointerdown', () => {
-  ctl.jump = true;
+  if (!setOpen) ctl.jump = true;
 });
 $('bSprint').addEventListener('click', () => {
+  if (setOpen) return;
   ctl.sprint = !ctl.sprint;
   $('bSprint').classList.toggle('on', ctl.sprint);
   $('bSprint').textContent = `Спринт: ${ctl.sprint ? 'вкл' : 'выкл'}`;
 });
-$('bResp').addEventListener('click', () => respawn());
+onTap($('bResp'), respawn);
 
 window.addEventListener('keydown', (e) => {
-  if (chatOpen) return;
+  if (chatOpen || (document.activeElement instanceof HTMLElement && (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'SELECT'))) return;
+  if (setOpen) {
+    if (e.code === 'Escape') setSet(false);
+    return;
+  }
   if (e.code === 'Enter') {
     setChat(true);
     e.preventDefault();
@@ -1755,14 +2166,16 @@ window.addEventListener('keyup', (e) => ctl.keys.delete(e.code));
 function movePlayer(dt: number): void {
   const p = player.pos;
   const k = ctl.keys;
-  let jx = ctl.joy.x;
-  let jy = ctl.joy.y;
-  if (!chatOpen) {
+  const locked = chatOpen || setOpen;
+  let jx = locked ? 0 : ctl.joy.x;
+  let jy = locked ? 0 : ctl.joy.y;
+  if (!locked) {
     if (k.has('KeyW') || k.has('ArrowUp')) jy += 1;
     if (k.has('KeyS') || k.has('ArrowDown')) jy -= 1;
     if (k.has('KeyD') || k.has('ArrowRight')) jx += 1;
     if (k.has('KeyA') || k.has('ArrowLeft')) jx -= 1;
   }
+  if (setOpen) ctl.jump = false;
   const sprint = ctl.sprint || k.has('ShiftLeft') || k.has('ShiftRight');
   const speed = sprint ? PLAYER.SPRINT_SPEED : PLAYER.WALK_SPEED;
   const sy = Math.sin(player.yaw);
@@ -1772,7 +2185,7 @@ function movePlayer(dt: number): void {
   let vx = -sy * cp * jy + cy * jx;
   let vz = -cy * cp * jy - sy * jx;
   let vyy = ctl.fly ? sp * jy : 0;
-  if (ctl.fly) vyy += (k.has('Space') ? 1 : 0) - (k.has('KeyQ') ? 1 : 0);
+  if (ctl.fly && !locked) vyy += (k.has('Space') ? 1 : 0) - (k.has('KeyQ') ? 1 : 0);
   let len = Math.hypot(vx, vyy, vz);
   if (len > 1) {
     vx /= len;
@@ -1848,6 +2261,41 @@ function raySphere(o: THREE.Vector3, d: THREE.Vector3, cx: number, cy: number, c
 const minT = (a: number | null, b: number | null): number | null =>
   a === null ? b : b === null ? a : Math.min(a, b);
 
+// Единые хитбоксы: используются и лучом, и снарядами
+function botHitT(o: THREE.Vector3, d: THREE.Vector3, b: BotEntity): { t: number; head: boolean } | null {
+  const hb = HITBOX;
+  const th = raySphere(o, d, b.pos.x, b.pos.y + hb.botHead.y, b.pos.z, hb.botHead.r);
+  const tb = minT(
+    raySphere(o, d, b.pos.x, b.pos.y + hb.botTorso.y, b.pos.z, hb.botTorso.r),
+    raySphere(o, d, b.pos.x, b.pos.y + hb.botLegs.y, b.pos.z, hb.botLegs.r),
+  );
+  if (th !== null && (tb === null || th <= tb)) return { t: th, head: true };
+  if (tb !== null) return { t: tb, head: false };
+  return null;
+}
+function boarHitT(o: THREE.Vector3, d: THREE.Vector3, b: BoarEntity): number | null {
+  return raySphere(o, d, b.pos.x, b.pos.y + HITBOX.boar.y, b.pos.z, HITBOX.boar.r);
+}
+function entityHitSeg(
+  o: THREE.Vector3,
+  d: THREE.Vector3,
+  len: number,
+): { t: number; kind: 'bot' | 'boar'; ent: BotEntity | BoarEntity; head: boolean } | null {
+  let best: { t: number; kind: 'bot' | 'boar'; ent: BotEntity | BoarEntity; head: boolean } | null = null;
+  const near = (x: number, z: number): boolean => Math.abs(x - o.x) < len + 2 && Math.abs(z - o.z) < len + 2;
+  for (const b of world.bots) {
+    if (!b.alive || !near(b.pos.x, b.pos.z)) continue;
+    const h = botHitT(o, d, b);
+    if (h && h.t <= len && (!best || h.t < best.t)) best = { t: h.t, kind: 'bot', ent: b, head: h.head };
+  }
+  for (const b of world.boars) {
+    if (!b.alive || !near(b.pos.x, b.pos.z)) continue;
+    const t = boarHitT(o, d, b);
+    if (t !== null && t <= len && (!best || t < best.t)) best = { t, kind: 'boar', ent: b, head: false };
+  }
+  return best;
+}
+
 type Hit =
   | { t: number; kind: 'bot'; ref: BotEntity; head: boolean }
   | { t: number; kind: 'boar'; ref: BoarEntity; head: boolean }
@@ -1862,19 +2310,17 @@ function traceTargets(o: THREE.Vector3, d: THREE.Vector3, maxD: number, melee: b
   const ok = (t: number | null): t is number => t !== null && t <= maxD;
   for (const b of world.bots) {
     if (!b.alive || !near(b.pos.x, b.pos.z)) continue;
-    const th = raySphere(o, d, b.pos.x, b.pos.y + 1.65, b.pos.z, 0.28);
-    const tb = minT(raySphere(o, d, b.pos.x, b.pos.y + 1.1, b.pos.z, 0.48), raySphere(o, d, b.pos.x, b.pos.y + 0.5, b.pos.z, 0.45));
-    if (ok(th) && (tb === null || th <= tb)) hits.push({ t: th, kind: 'bot', ref: b, head: true });
-    else if (ok(tb)) hits.push({ t: tb, kind: 'bot', ref: b, head: false });
+    const h = botHitT(o, d, b);
+    if (h && h.t <= maxD) hits.push({ t: h.t, kind: 'bot', ref: b, head: h.head });
   }
   for (const b of world.boars) {
     if (!b.alive || !near(b.pos.x, b.pos.z)) continue;
-    const t = raySphere(o, d, b.pos.x, b.pos.y + 0.65, b.pos.z, 0.75);
+    const t = boarHitT(o, d, b);
     if (ok(t)) hits.push({ t, kind: 'boar', ref: b, head: false });
   }
   for (const b of world.barrels) {
     if (!b.alive || !near(b.pos.x, b.pos.z)) continue;
-    const t = raySphere(o, d, b.pos.x, b.pos.y + 0.5, b.pos.z, 0.55);
+    const t = raySphere(o, d, b.pos.x, b.pos.y + HITBOX.barrel.y, b.pos.z, HITBOX.barrel.r);
     if (ok(t)) hits.push({ t, kind: 'barrel', ref: b, head: false });
   }
   if (melee) {
@@ -2046,7 +2492,7 @@ function placeDoor(id: 'door_wood' | 'door_iron' | 'door_mvk'): void {
 }
 
 function doAttack(): void {
-  if (!player.alive || atkCd > 0 || bagOpen || chatOpen) return;
+  if (!player.alive || atkCd > 0 || bagOpen || chatOpen || setOpen) return;
   const inv = player.inventory;
   const sel = getSelectedStack(inv);
   const id = sel?.id;
@@ -2119,46 +2565,51 @@ function doAttack(): void {
   }
 }
 
-function entityAt(x: number, y: number, z: number): { kind: 'bot' | 'boar'; ent: BotEntity | BoarEntity; head: boolean } | null {
-  for (const b of world.bots) {
-    if (b.alive && Math.hypot(b.pos.x - x, b.pos.z - z) < 0.55 && y > b.pos.y && y < b.pos.y + 1.9) {
-      return { kind: 'bot', ent: b, head: y > b.pos.y + 1.45 };
-    }
-  }
-  for (const b of world.boars) {
-    if (b.alive && Math.hypot(b.pos.x - x, b.pos.z - z) < 0.75 && y > b.pos.y && y < b.pos.y + 1.2) {
-      return { kind: 'boar', ent: b, head: false };
-    }
-  }
-  return null;
-}
-
+const projO = new THREE.Vector3();
+const projD = new THREE.Vector3();
 function updateProjectiles(dt: number): void {
   for (let i = world.projectiles.length - 1; i >= 0; i--) {
     const pr = world.projectiles[i]!;
     pr.ttl -= dt;
     let done = pr.ttl <= 0;
     const speed = Math.hypot(pr.vel.x, pr.vel.y, pr.vel.z);
-    const steps = Math.max(1, Math.ceil((speed * dt) / 0.5));
+    const steps = Math.max(1, Math.ceil((speed * dt) / PROJ_STEP));
     const sdt = dt / steps;
     for (let s = 0; s < steps && !done; s++) {
+      projO.set(pr.pos.x, pr.pos.y, pr.pos.z);
       if (pr.kind === 'arrow') pr.vel.y -= ARROW_GRAVITY * sdt;
-      pr.pos.x += pr.vel.x * sdt;
-      pr.pos.y += pr.vel.y * sdt;
-      pr.pos.z += pr.vel.z * sdt;
-      const ent = entityAt(pr.pos.x, pr.pos.y, pr.pos.z);
-      const solid = pr.pos.y < getHeight(pr.pos.x, pr.pos.z) || pointInSolid(pr.pos.x, pr.pos.y, pr.pos.z);
-      if (ent || solid) {
-        done = true;
-        if (pr.kind === 'arrow') {
-          if (ent) hurt(ent.kind, ent.ent, BOW_DAMAGE, ent.head ? 'head' : 'body', 'bow');
-        } else {
-          const l = Math.hypot(pr.vel.x, pr.vel.y, pr.vel.z) || 1;
-          const dir: Vec3 = { x: pr.vel.x / l, y: pr.vel.y / l, z: pr.vel.z / l };
-          const res = explode(world, { ...pr.pos }, pr.ownerId, dir);
-          applyExplosionEvents(world, res.events, { kind: 'player', id: pr.ownerId });
-          addExplosionFx(pr.pos);
-        }
+      const dx = pr.vel.x * sdt;
+      const dy = pr.vel.y * sdt;
+      const dz = pr.vel.z * sdt;
+      const len = Math.hypot(dx, dy, dz);
+      pr.pos.x += dx;
+      pr.pos.y += dy;
+      pr.pos.z += dz;
+      if (len < 1e-6) continue;
+      projD.set(dx / len, dy / len, dz / len);
+      const eh = entityHitSeg(projO, projD, len);
+      const st = solidAlong(projO, projD, len);
+      let tHit: number | null = null;
+      let ent: { kind: 'bot' | 'boar'; ent: BotEntity | BoarEntity; head: boolean } | null = null;
+      if (eh && (st === null || eh.t <= st)) {
+        tHit = eh.t;
+        ent = eh;
+      } else if (st !== null) {
+        tHit = st;
+      }
+      if (tHit === null) continue;
+      done = true;
+      pr.pos.x = projO.x + projD.x * tHit;
+      pr.pos.y = projO.y + projD.y * tHit;
+      pr.pos.z = projO.z + projD.z * tHit;
+      if (pr.kind === 'arrow') {
+        if (ent) hurt(ent.kind, ent.ent, BOW_DAMAGE, ent.head ? 'head' : 'body', 'bow');
+      } else {
+        const l = Math.hypot(pr.vel.x, pr.vel.y, pr.vel.z) || 1;
+        const dir: Vec3 = { x: pr.vel.x / l, y: pr.vel.y / l, z: pr.vel.z / l };
+        const res = explode(world, { ...pr.pos }, pr.ownerId, dir);
+        applyExplosionEvents(world, res.events, { kind: 'player', id: pr.ownerId });
+        addExplosionFx(pr.pos);
       }
     }
     if (done) world.projectiles.splice(i, 1);
@@ -2171,7 +2622,7 @@ function pieceCenter(pieceId: number): { x: number; z: number } | null {
   return p ? { x: p.gx * G + G / 2, z: p.gz * G + G / 2 } : null;
 }
 function interact(): void {
-  if (!player.alive) return;
+  if (!player.alive || setOpen) return;
   const px = player.pos.x;
   const pz = player.pos.z;
   const cands: { d: number; act: () => void }[] = [];
@@ -2222,7 +2673,10 @@ function setBuild(v: boolean): void {
 function updateBuildBtn(): void {
   $('bKind').textContent = `${BUILD_RU[BUILD_KINDS[bs.kind]!]} · эт.${bs.level + 1}`;
 }
-$('bBuild').addEventListener('click', () => setBuild(!bs.on));
+onTap($('bBuild'), () => {
+  setSet(false);
+  setBuild(!bs.on);
+});
 $('bKind').addEventListener('click', () => {
   bs.kind = (bs.kind + 1) % BUILD_KINDS.length;
 });
@@ -2273,13 +2727,13 @@ function updateGhost(): void {
 const selIsMallet = (): boolean => getSelectedStack(player.inventory)?.id === 'mallet';
 
 // ───────────── Респавн / смерть ─────────────
-function respawn(tx?: number, tz?: number): void {
+function respawn(): void {
   const inv = respawnInventory();
   player.inventory = inv;
   player.armor = inv.armor;
   player.hp = PLAYER.MAX_HP;
   player.alive = true;
-  player.pos = tx !== undefined && tz !== undefined ? { x: tx, y: getHeight(tx, tz) + 0.2, z: tz } : findSpawn();
+  player.pos = findSpawn();
   ctl.vy = 0;
   lastHp = player.hp;
   $('dead').style.display = 'none';
@@ -2288,10 +2742,12 @@ function checkDeath(): void {
   if (player.alive && player.hp <= 0) {
     player.alive = false;
     player.hp = 0;
+    lastDeathPos = { x: player.pos.x, z: player.pos.z };
     dropInventoryOnDeath(world, player);
     resetBotBrains();
     closePanel();
     setBag(false);
+    setSet(false);
     $('dead').style.display = 'flex';
   }
 }
@@ -2447,12 +2903,26 @@ function updateHud(dt: number, phase: string, remaining: number): void {
 
 // ───────────── Главный цикл ─────────────
 let lastT = performance.now();
+let fpsAcc = 0;
+let fpsN = 0;
 function frame(now: number): void {
   requestAnimationFrame(frame);
-  const dt = Math.min(0.05, (now - lastT) / 1000);
+  const raw = (now - lastT) / 1000;
+  const dt = Math.min(0.05, raw);
   lastT = now;
   world.time += dt;
   rebuildColliders();
+
+  fpsAcc += raw;
+  fpsN++;
+  if (fpsAcc >= 0.5) {
+    if (setOpen) {
+      $('fpsT').textContent = `FPS: ${Math.round(fpsN / fpsAcc)}`;
+      refreshSetUi();
+    }
+    fpsAcc = 0;
+    fpsN = 0;
+  }
 
   atkCd = Math.max(0, atkCd - dt);
   splintCd = Math.max(0, splintCd - dt);
@@ -2467,7 +2937,7 @@ function frame(now: number): void {
 
   if (player.alive) {
     movePlayer(dt);
-    if (ctl.attackHeld || ctl.keys.has('KeyF')) {
+    if (!setOpen && (ctl.attackHeld || ctl.keys.has('KeyF'))) {
       const id = selId;
       if (id === 'ak' || !['bow', 'launcher', 'splint', 'tc', 'furnace', 'storage_box', 'revolver', 'rifle', 'door_wood', 'door_iron', 'door_mvk'].includes(id)) doAttack();
     }
@@ -2500,1542 +2970,6 @@ function frame(now: number): void {
   updateHud(dt, dn.phase, dn.remaining);
   renderer.render(scene, camera);
 }
+applyGfx();
+refreshGfxUi();
 requestAnimationFrame(frame);
-for (const [id, fn] of [
-  ['bBag', () => setBag(!bagOpen)],
-  ['bMap', () => setMap(!mapOpen)],
-  ['bChat', () => setChat(!chatOpen)],
-  ['bBuild', () => setBuild(!bs.on)],
-  ['bResp', respawn],
-] as const) {
-  const old = $(id);
-  const btn = old.cloneNode(true) as HTMLElement;
-  old.replaceWith(btn);
-  btn.addEventListener('pointerdown', (e) => {
-    e.stopPropagation();
-    e.preventDefault();
-    fn();
-  });
-}
-document.querySelectorAll<HTMLElement>('.drawer').forEach((d) => {
-  d.style.position = 'fixed';
-  d.style.zIndex = '30';
-  d.style.touchAction = 'pan-y';
-});
-const showDrawer = (id: string, open: boolean, side: 'left' | 'right'): void => {
-  const el = $(id);
-  el.style.transform = 'none';
-  el.style[side] = open ? '0px' : '-110vw';
-};
-$('bBag').addEventListener('pointerdown', () => showDrawer('dBag', bagOpen, 'left'));
-$('bMap').addEventListener('pointerdown', () => showDrawer('dMap', mapOpen, 'right'));
-for (const [id, side, close] of [
-  ['dBag', 'left', () => setBag(false)],
-  ['dMap', 'right', () => setMap(false)],
-] as const) {
-  const d = $(id);
-  const x = document.createElement('button');
-  x.textContent = '×';
-  x.style.cssText = 'position:sticky;top:0;float:right;z-index:2;padding:4px 10px;font-size:18px;touch-action:manipulation';
-  x.addEventListener('pointerdown', (e) => {
-    e.stopPropagation();
-    e.preventDefault();
-    close();
-    showDrawer(id, false, side);
-  });
-  d.prepend(x);
-}
-const bSet = document.createElement('button');
-bSet.id = 'bSet';
-bSet.className = 'pb';
-bSet.textContent = 'Меню';
-$('menu').appendChild(bSet);
-
-const fpsEl = document.createElement('div');
-fpsEl.style.cssText = 'position:fixed;left:10px;bottom:8px;z-index:12;font-size:11px;opacity:.85;display:none;text-shadow:0 1px 2px #000';
-$('ui').appendChild(fpsEl);
-
-const dSet = document.createElement('div');
-dSet.id = 'dSet';
-dSet.className = 'drawer';
-dSet.style.cssText = 'position:fixed;top:0;bottom:0;right:-110vw;width:min(86vw,370px);z-index:30;touch-action:pan-y;-webkit-overflow-scrolling:touch;transform:none';
-dSet.innerHTML = `
-  <button id="xSet" style="position:sticky;top:0;float:right;padding:4px 10px;font-size:18px;touch-action:manipulation">×</button>
-  <h3>Меню</h3>
-  <div class="row"><button data-st="gfx">Графика</button><button data-st="hud">Кнопки</button><button data-st="adm">Админ</button></div>
-  <div id="tabGfx">
-    <div class="row"><button data-pr="1">PR 1</button><button data-pr="1.5">PR 1.5</button><button data-pr="2">PR 2</button></div>
-    <div class="row"><button data-fog="260">Туман 260</button><button data-fog="400">400</button><button data-fog="550">550</button></div>
-    <button id="tFps">FPS: выкл</button>
-  </div>
-  <div id="tabHud" style="display:none">
-    <select id="hudTarget"><option value="bAttack">Удар</option><option value="bUse">E</option><option value="bJump">↑</option><option value="bSprint">Спринт</option><option value="menu">Меню</option></select>
-    <div class="row"><button data-mv="-12,0">←</button><button data-mv="12,0">→</button><button data-mv="0,-12">↑</button><button data-mv="0,12">↓</button></div>
-    <div class="row"><button data-sc="-0.1">Мельче</button><button data-sc="0.1">Крупнее</button><button id="hudReset">Сброс</button></div>
-  </div>
-  <div id="tabAdm" style="display:none">
-    <div id="admAuth"><input id="admKey" type="password" placeholder="Ключ" style="touch-action:manipulation;-webkit-user-select:text;user-select:text"><button id="admLogin">Войти</button></div>
-    <div id="admBody" style="display:none">
-      <button id="admFly">Полёт</button>
-      <div class="row"><select id="admItem"></select><button data-gv="1">+1</button><button data-gv="10">+10</button><button data-gv="64">+64</button></div>
-      <div class="row"><input id="admX" type="number" placeholder="X" style="width:84px;touch-action:manipulation;-webkit-user-select:text;user-select:text"><input id="admZ" type="number" placeholder="Z" style="width:84px;touch-action:manipulation;-webkit-user-select:text;user-select:text"><button id="admTp">ТП</button></div>
-      <div class="row"><select id="admBot"></select><button id="admToBot">К нему</button><button id="admBotHere">Ко мне</button></div>
-    </div>
-  </div>`;
-$('ui').appendChild(dSet);
-
-const openSet = (v: boolean): void => {
-  if (v) {
-    setBag(false);
-    showDrawer('dBag', false, 'left');
-    setMap(false);
-    showDrawer('dMap', false, 'right');
-    const sel = $<HTMLSelectElement>('admBot');
-    sel.innerHTML = '';
-    for (const b of world.bots) if (b.alive) sel.add(new Option(b.name, b.name));
-  }
-  showDrawer('dSet', v, 'right');
-};
-bSet.addEventListener('pointerdown', (e) => { e.stopPropagation(); e.preventDefault(); openSet(dSet.style.right !== '0px'); });
-$('xSet').addEventListener('pointerdown', (e) => { e.stopPropagation(); e.preventDefault(); openSet(false); });
-const admItem = $<HTMLSelectElement>('admItem');
-for (const id of Object.keys(STACK_SIZE) as ItemId[]) admItem.add(new Option(`${nameRu(id)} (${id})`, id));
-
-const HUD_KEY = 'oxide_hud_v1';
-type HudAdj = { x: number; y: number; s: number };
-const hudAdj: Record<string, HudAdj> = JSON.parse(localStorage.getItem(HUD_KEY) || '{}');
-const applyHud = (): void => {
-  for (const id of ['bAttack', 'bUse', 'bJump', 'bSprint', 'menu']) {
-    const a = hudAdj[id];
-    $(id).style.transform = a ? `translate(${a.x}px,${a.y}px) scale(${a.s})` : '';
-  }
-};
-applyHud();
-
-let fpsOn = false;
-let fpsN = 0;
-let fpsT = performance.now();
-const fpsTick = (now: number): void => {
-  requestAnimationFrame(fpsTick);
-  if (!fpsOn) return;
-  fpsN++;
-  if (now - fpsT >= 500) {
-    fpsEl.textContent = `FPS: ${Math.round((fpsN * 1000) / (now - fpsT))}`;
-    fpsN = 0;
-    fpsT = now;
-  }
-};
-requestAnimationFrame(fpsTick);
-
-window.addEventListener('keydown', (e) => {
-  if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) e.stopImmediatePropagation();
-}, true);
-
-dSet.addEventListener('click', (e) => {
-  const b = (e.target as HTMLElement).closest('button');
-  if (!b) return;
-  if (b.dataset.st) {
-    $('tabGfx').style.display = b.dataset.st === 'gfx' ? 'block' : 'none';
-    $('tabHud').style.display = b.dataset.st === 'hud' ? 'block' : 'none';
-    $('tabAdm').style.display = b.dataset.st === 'adm' ? 'block' : 'none';
-  } else if (b.dataset.pr) {
-    renderer.setPixelRatio(Number(b.dataset.pr));
-    renderer.setSize(window.innerWidth, window.innerHeight);
-  } else if (b.dataset.fog) {
-    const fog = scene.fog as THREE.Fog;
-    fog.far = Number(b.dataset.fog);
-    fog.near = Math.round(fog.far * 0.35);
-  } else if (b.id === 'tFps') {
-    fpsOn = !fpsOn;
-    fpsEl.style.display = fpsOn ? 'block' : 'none';
-    b.textContent = `FPS: ${fpsOn ? 'вкл' : 'выкл'}`;
-  } else if (b.dataset.mv || b.dataset.sc) {
-    const id = $<HTMLSelectElement>('hudTarget').value;
-    const cur = hudAdj[id] ?? { x: 0, y: 0, s: 1 };
-    if (b.dataset.mv) {
-      const [dx, dy] = b.dataset.mv.split(',').map(Number) as [number, number];
-      cur.x += dx;
-      cur.y += dy;
-    } else cur.s = clamp(+(cur.s + Number(b.dataset.sc)).toFixed(2), 0.6, 1.6);
-    hudAdj[id] = cur;
-    localStorage.setItem(HUD_KEY, JSON.stringify(hudAdj));
-    applyHud();
-  } else if (b.id === 'hudReset') {
-    for (const k of Object.keys(hudAdj)) delete hudAdj[k];
-    localStorage.removeItem(HUD_KEY);
-    applyHud();
-  } else if (b.id === 'admLogin') {
-    const inp = $<HTMLInputElement>('admKey');
-    toast(runCommand(`/admin ${inp.value.trim()}`));
-    inp.value = '';
-    if (!player.isAdmin) return;
-    $('admAuth').style.display = 'none';
-    $('admBody').style.display = 'block';
-  } else if (b.id === 'admFly') toast(runCommand('/fly'));
-  else if (b.dataset.gv) toast(runCommand(`/give ${admItem.value} ${b.dataset.gv}`));
-  else if (b.id === 'admTp') toast(runCommand(`/tp ${$<HTMLInputElement>('admX').value} ${$<HTMLInputElement>('admZ').value}`));
-  else if (b.id === 'admToBot') toast(runCommand(`/tp ${$<HTMLSelectElement>('admBot').value}`));
-  else if (b.id === 'admBotHere') toast(runCommand(`/tphere ${$<HTMLSelectElement>('admBot').value}`));
-});
-const botWep = new Map<number, { w: string; mesh: THREE.Object3D }>();
-const syncBotWeapons = (): void => {
-  requestAnimationFrame(syncBotWeapons);
-  for (const b of world.bots) {
-    const g = meshMaps.bots.get(b.id);
-    if (!g) continue;
-    const w = b.inventory.hotbar[0]?.id ?? 'cobblestone';
-    const cur = botWep.get(b.id);
-    if (cur && cur.w === w) continue;
-    if (cur) cur.mesh.removeFromParent();
-    const m = makeHeld(w as ItemId);
-        m.position.set(0.46, 1.18, -0.42);
-    m.rotation.set(0, Math.PI * 0.5, 0);
-    m.scale.setScalar(1.1);
-    g.add(m);
-    botWep.set(b.id, { w, mesh: m });
-  }
-};
-requestAnimationFrame(syncBotWeapons);
-type BagPoint = { id: number; x: number; z: number; cdUntil: number };
-const sleepBags: BagPoint[] = [];
-let lastDeath: { x: number; z: number } | null = null;
-let wasAlive = true;
-
-const bAddBag = document.createElement('button');
-bAddBag.className = 'pb';
-bAddBag.textContent = 'Спалка';
-$('menu').appendChild(bAddBag);
-bAddBag.addEventListener('pointerdown', (e) => {
-  e.stopPropagation();
-  e.preventDefault();
-  if (sleepBags.length >= 3) sleepBags.shift();
-  sleepBags.push({ id: Date.now(), x: player.pos.x, z: player.pos.z, cdUntil: 0 });
-  toast(`Спалок: ${sleepBags.length}/3`);
-});
-
-const deadBox = document.createElement('div');
-deadBox.style.cssText = 'position:fixed;inset:0;z-index:35;background:#000d;display:none;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:12px';
-deadBox.innerHTML = `<canvas id="dMapDead" width="240" height="240" style="border:1px solid #555;background:#132638"></canvas><div id="dSpawns" class="row" style="flex-wrap:wrap;justify-content:center"></div>`;
-$('ui').appendChild(deadBox);
-
-const toDeadPx = (v: number): number => ((v + MAP_HALF) / (MAP_HALF * 2)) * 240;
-
-const finishSpawn = (x?: number, z?: number): void => {
-  respawn();
-  if (x !== undefined && z !== undefined) {
-    player.pos.x = x;
-    player.pos.z = z;
-    player.pos.y = getHeight(x, z) + 0.1;
-  }
-  deadBox.style.display = 'none';
-};
-
-const renderDead = (): void => {
-  const c = $<HTMLCanvasElement>('dMapDead').getContext('2d')!;
-  c.clearRect(0, 0, 240, 240);
-  drawMap();
-  c.drawImage($<HTMLCanvasElement>('mapc'), 0, 0, 240, 240);
-  for (let i = 0; i < sleepBags.length; i++) {
-    const b = sleepBags[i]!;
-    c.fillStyle = performance.now() >= b.cdUntil ? '#4e6' : '#888';
-    c.beginPath();
-    c.arc(toDeadPx(b.x), toDeadPx(b.z), 5, 0, Math.PI * 2);
-    c.fill();
-    c.fillStyle = '#fff';
-    c.fillText(`${i + 1}`, toDeadPx(b.x) + 6, toDeadPx(b.z) + 3);
-  }
-  if (lastDeath) {
-    const dx = toDeadPx(lastDeath.x);
-    const dy = toDeadPx(lastDeath.z);
-    c.strokeStyle = '#f44';
-    c.lineWidth = 2;
-    c.beginPath();
-    c.moveTo(dx - 5, dy - 5);
-    c.lineTo(dx + 5, dy + 5);
-    c.moveTo(dx + 5, dy - 5);
-    c.lineTo(dx - 5, dy + 5);
-    c.stroke();
-  }
-  const box = $('dSpawns');
-  box.innerHTML = '';
-  const beach = document.createElement('button');
-  beach.textContent = 'Пляж';
-      beach.onclick = () => doSpawn(null);
-  box.appendChild(beach);
-  const now = performance.now();
-  sleepBags.forEach((b, i) => {
-    const btn = document.createElement('button');
-    const left = Math.max(0, Math.ceil((b.cdUntil - now) / 1000));
-    btn.textContent = left > 0 ? `Спалка ${i + 1} (${left}с)` : `Спалка ${i + 1}`;
-    btn.disabled = left > 0;
-          btn.onclick = () => {
-      if (performance.now() >= b.cdUntil) doSpawn(b);
-    };  
-    box.appendChild(btn);
-  });
-};
-
-let deadTickT = 0;
-const watchDeath = (now: number): void => {
-  requestAnimationFrame(watchDeath);
-  if (wasAlive && !player.alive) {
-    lastDeath = { x: player.pos.x, z: player.pos.z };
-    deadBox.style.display = 'flex';
-    deadTickT = now;
-    renderDead();
-  }
-  wasAlive = player.alive;
-  if (deadBox.style.display === 'flex' && now - deadTickT >= 1000) {
-    deadTickT = now;
-    renderDead();
-  }
-};
-// requestAnimationFrame(watchDeath);
-const bSuicide = document.createElement('button');
-bSuicide.textContent = 'Переродиться';
-bSuicide.style.cssText = 'margin-top:8px;width:100%;touch-action:manipulation';
-bSuicide.addEventListener('pointerdown', (e) => {
-  e.stopPropagation();
-  e.preventDefault();
-  openSet(false);
-  lastDeath = { x: player.pos.x, z: player.pos.z };
-  player.hp = 0;
-  player.alive = false;
-  deadBox.style.display = 'flex';
-  renderDead();
-});
-dSet.appendChild(bSuicide);
-$('dSpawns').style.cssText = 'display:flex;flex-wrap:wrap;justify-content:center;gap:8px;pointer-events:auto';
-deadBox.style.pointerEvents = 'auto';
-deadBox.style.touchAction = 'manipulation';
-$('dSpawns').style.touchAction = 'manipulation';
-const SAVE_KEY = 'oxide_save_v1';
-const saveSolo = (): void => {
-  if (!player.alive) return;
-  localStorage.setItem(SAVE_KEY, JSON.stringify({
-    pos: player.pos,
-    hp: player.hp,
-    inventory: player.inventory,
-    sleepBags,
-    pieces: world.pieces,
-    doors: world.doors,
-    tcs: world.tcs,
-    storages: world.storages,
-  }));
-};
-
-const rawSave = localStorage.getItem(SAVE_KEY);
-if (rawSave) {
-  try {
-    const s = JSON.parse(rawSave);
-    if (s.pos) player.pos = s.pos;
-    if (typeof s.hp === 'number') player.hp = s.hp;
-    if (s.inventory) player.inventory = s.inventory;
-        if (Array.isArray(s.learned)) player.learned = s.learned;
-    if (Array.isArray(s.sleepBags)) sleepBags.splice(0, sleepBags.length, ...s.sleepBags);
-    if (Array.isArray(s.pieces)) world.pieces.splice(0, world.pieces.length, ...s.pieces);
-    if (Array.isArray(s.doors)) world.doors.splice(0, world.doors.length, ...s.doors);
-    if (Array.isArray(s.tcs)) world.tcs.splice(0, world.tcs.length, ...s.tcs);
-    if (Array.isArray(s.storages)) world.storages.splice(0, world.storages.length, ...s.storages);
-    rebuildColliders();
-  } catch {}
-}
-
-const saveTimer = setInterval(saveSolo, 8000);
-window.addEventListener('pagehide', saveSolo);
-
-const bWipe = document.createElement('button');
-bWipe.textContent = 'Сбросить всё';
-bWipe.style.cssText = 'margin-top:6px;width:100%;background:#611;touch-action:manipulation';
-bWipe.addEventListener('pointerdown', (e) => {
-  e.stopPropagation();
-  e.preventDefault();
-  clearInterval(saveTimer);
-  window.removeEventListener('pagehide', saveSolo);
-  localStorage.removeItem(SAVE_KEY);
-  location.reload();
-});
-dSet.appendChild(bWipe);
-let adsOn = false;
-const baseFov = camera.fov;
-const bAds = document.createElement('button');
-bAds.id = 'bAds';
-bAds.className = 'pb';
-bAds.textContent = 'Прицел';
-bAds.style.cssText = 'position:fixed;right:18px;bottom:168px;z-index:10;padding:8px 11px;touch-action:manipulation';
-$('ui').appendChild(bAds);
-bAds.addEventListener('pointerdown', (e) => {
-  e.stopPropagation();
-  e.preventDefault();
-  adsOn = !adsOn;
-  camera.fov = adsOn ? 46 : baseFov;
-  camera.updateProjectionMatrix();
-  bAds.style.background = adsOn ? '#c84b2a' : '';
-});
-const SENS_KEY = 'oxide_sens_v1';
-const sens = { all: 1, hip: 1, ads: 0.6, ...JSON.parse(localStorage.getItem(SENS_KEY) || '{}') };
-const saveSens = (): void => localStorage.setItem(SENS_KEY, JSON.stringify(sens));
-
-const sensBox = document.createElement('div');
-sensBox.style.cssText = 'margin-top:8px;display:flex;flex-direction:column;gap:4px';
-$('tabHud').appendChild(sensBox);
-
-const drawSens = (): void => {
-  sensBox.innerHTML = (
-    [
-      ['all', 'Общая'],
-      ['hip', 'Бедро'],
-      ['ads', 'Прицел'],
-    ] as const
-  )
-    .map(
-      ([k, label]) =>
-        `<div class="row"><span>${label}: ${sens[k].toFixed(1)}</span><button data-sk="${k}" data-sd="-0.1">-</button><button data-sk="${k}" data-sd="0.1">+</button></div>`,
-    )
-    .join('');
-};
-drawSens();
-
-sensBox.addEventListener('click', (e) => {
-  const b = (e.target as HTMLElement).closest('button');
-  const k = b?.dataset.sk as 'all' | 'hip' | 'ads' | undefined;
-  if (!b || !k) return;
-  sens[k] = clamp(+(sens[k] + Number(b.dataset.sd)).toFixed(1), 0.2, 3);
-  saveSens();
-  drawSens();
-});
-
-const lastTouch = new Map<number, { x: number; y: number }>();
-let synthMove = false;
-zoneR.addEventListener('pointerdown', (e) => lastTouch.set(e.pointerId, { x: e.clientX, y: e.clientY }), true);
-zoneR.addEventListener('pointerup', (e) => lastTouch.delete(e.pointerId), true);
-zoneR.addEventListener('pointercancel', (e) => lastTouch.delete(e.pointerId), true);
-zoneR.addEventListener(
-  'pointermove',
-  (e) => {
-    if (synthMove) return;
-    const prev = lastTouch.get(e.pointerId);
-    if (!prev) return;
-    const mul = sens.all * (camera.fov < 60 ? sens.ads : sens.hip);
-    const nx = prev.x + (e.clientX - prev.x) * mul;
-    const ny = prev.y + (e.clientY - prev.y) * mul;
-    lastTouch.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    e.stopImmediatePropagation();
-    synthMove = true;
-    zoneR.dispatchEvent(
-      new PointerEvent('pointermove', {
-        pointerId: e.pointerId,
-        pointerType: e.pointerType,
-        clientX: nx,
-        clientY: ny,
-        bubbles: true,
-        cancelable: true,
-      }),
-    );
-    synthMove = false;
-  },
-  true,
-);
-const GRASS_N = 260;
-const grassGeo = new THREE.PlaneGeometry(0.18, 0.34);
-grassGeo.translate(0, 0.17, 0);
-const grassMat = new THREE.MeshLambertMaterial({ color: 0x4f7a38, side: THREE.DoubleSide });
-const grass = new THREE.InstancedMesh(grassGeo, grassMat, GRASS_N);
-grass.frustumCulled = false;
-scene.add(grass);
-
-const grassOff = Array.from({ length: GRASS_N }, (_, i) => {
-  const a = i * 2.39996;
-  const r = 2 + Math.sqrt(i / GRASS_N) * 26;
-  return { x: Math.cos(a) * r, z: Math.sin(a) * r, ry: (i * 1.7) % Math.PI };
-});
-const grassDummy = new THREE.Object3D();
-let lastGrassX = 1e9;
-let lastGrassZ = 1e9;
-
-const tickGrass = (): void => {
-  requestAnimationFrame(tickGrass);
-  if (Math.hypot(player.pos.x - lastGrassX, player.pos.z - lastGrassZ) < 2.5) return;
-  lastGrassX = player.pos.x;
-  lastGrassZ = player.pos.z;
-  for (let i = 0; i < GRASS_N; i++) {
-    const o = grassOff[i]!;
-    const gx = player.pos.x + o.x;
-    const gz = player.pos.z + o.z;
-    const gy = getHeight(gx, gz);
-    grassDummy.position.set(gx, gy, gz);
-    grassDummy.rotation.set(0, o.ry, 0);
-    grassDummy.scale.setScalar(gy < 2.2 ? 0.001 : 1);
-    grassDummy.updateMatrix();
-    grass.setMatrixAt(i, grassDummy.matrix);
-  }
-  grass.instanceMatrix.needsUpdate = true;
-};
-requestAnimationFrame(tickGrass);
-document.querySelectorAll('#cross, #crosshair, .cross').forEach((el) => el.remove());
-const plus = document.createElement('div');
-plus.id = 'cross';
-plus.style.cssText = 'position:fixed;left:50%;top:50%;width:12px;height:12px;transform:translate(-50%,-50%);pointer-events:none;z-index:15';
-plus.innerHTML =
-  '<div style="position:absolute;left:50%;top:0;width:1.5px;height:100%;transform:translateX(-50%);background:#fff;box-shadow:0 0 0 1px #000"></div>' +
-  '<div style="position:absolute;top:50%;left:0;height:1.5px;width:100%;transform:translateY(-50%);background:#fff;box-shadow:0 0 0 1px #000"></div>';
-$('ui').appendChild(plus);
-for (const el of $('ui').querySelectorAll<HTMLElement>('*')) {
-  if (el === plus || plus.contains(el)) continue;
-  const r = el.getBoundingClientRect();
-  if (!r.width || !r.height || r.width > 24 || r.height > 24) continue;
-  const cx = r.left + r.width / 2;
-  const cy = r.top + r.height / 2;
-  if (Math.hypot(cx - window.innerWidth / 2, cy - window.innerHeight / 2) < 12) el.remove();
-}
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.BasicShadowMap;
-let sunLight: THREE.DirectionalLight | null = null;
-scene.traverse((o) => {
-  if (o instanceof THREE.DirectionalLight && !sunLight) sunLight = o;
-  if (o instanceof THREE.Mesh) {
-    o.castShadow = true;
-    o.receiveShadow = true;
-  }
-});
-if (sunLight) {
-  const sl = sunLight as THREE.DirectionalLight;
-  sl.castShadow = true;
-  sl.shadow.mapSize.set(512, 512);
-  const sc = sl.shadow.camera;
-  sc.left = -45;
-  sc.right = 45;
-  sc.top = 45;
-  sc.bottom = -45;
-  sc.near = 5;
-  sc.far = 220;
-  scene.add(sl.target);
-  const tickSun = (): void => {
-    requestAnimationFrame(tickSun);
-    sl.target.position.set(player.pos.x, player.pos.y, player.pos.z);
-    sl.position.set(player.pos.x + 55, player.pos.y + 85, player.pos.z + 35);
-    sl.target.updateMatrixWorld();
-  };
-  requestAnimationFrame(tickSun);
-}
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.08;
-renderer.outputColorSpace = THREE.SRGBColorSpace;
-scene.add(new THREE.HemisphereLight(0x9ecbff, 0x4f4634, 0.55));
-
-const sunDir = new THREE.Vector3(55, 85, 35).normalize();
-const sunDisc = new THREE.Mesh(
-  new THREE.SphereGeometry(14, 16, 12),
-  new THREE.MeshBasicMaterial({ color: 0xfff3c4, fog: false }),
-);
-const sunGlow = new THREE.Mesh(
-  new THREE.SphereGeometry(28, 16, 12),
-  new THREE.MeshBasicMaterial({ color: 0xffd27d, transparent: true, opacity: 0.28, fog: false, depthWrite: false }),
-);
-scene.add(sunDisc, sunGlow);
-
-let shadowSweepT = 0;
-const tickLook = (now: number): void => {
-  requestAnimationFrame(tickLook);
-  sunDisc.position.copy(camera.position).addScaledVector(sunDir, 420);
-  sunGlow.position.copy(sunDisc.position);
-  if (now - shadowSweepT < 1500) return;
-  shadowSweepT = now;
-  scene.traverse((o) => {
-    if (!(o instanceof THREE.Mesh)) return;
-    if (!o.castShadow) o.castShadow = true;
-    if (!o.receiveShadow) o.receiveShadow = true;
-  });
-};
-requestAnimationFrame(tickLook);
-
-const chatRow = $('chatrow');
-chatRow.style.cssText =
-  'position:fixed;left:10px;bottom:86px;width:min(82vw,340px);display:flex;gap:6px;align-items:center;padding:6px;border-radius:10px;background:#0b1018cc;border:1px solid #ffffff26;z-index:25;pointer-events:auto';
-const chatInp = chatRow.querySelector('input');
-if (chatInp) {
-  chatInp.style.cssText =
-    'flex:1;min-width:0;padding:7px 9px;border-radius:7px;border:1px solid #ffffff30;background:#141b26;color:#fff;font-size:16px;touch-action:manipulation;-webkit-user-select:text;user-select:text';
-}
-const chatLog = document.querySelector<HTMLElement>('#chat, #chatlog, .chat');
-if (chatLog) {
-  chatLog.style.cssText =
-    'position:fixed;left:10px;bottom:136px;width:min(82vw,340px);max-height:130px;overflow-y:auto;padding:6px 8px;border-radius:10px;background:#0b101899;font-size:12px;line-height:1.35;text-shadow:0 1px 2px #000;pointer-events:none;z-index:18';
-}
-for (const [pr, label] of [
-  ['1', 'Малое'],
-  ['1.5', 'Среднее'],
-  ['2', 'Большое'],
-] as const) {
-  const b = dSet.querySelector<HTMLButtonElement>(`button[data-pr="${pr}"]`);
-  if (b) b.textContent = label;
-}
-
-const distWrap = document.createElement('div');
-distWrap.style.cssText = 'margin-top:8px;display:flex;flex-direction:column;gap:4px';
-distWrap.innerHTML = `<span id="distLbl">Дальность: 400 м</span><input id="distRng" type="range" min="180" max="800" step="20" value="400" style="width:100%;touch-action:pan-x">`;
-$('tabGfx').appendChild(distWrap);
-
-const distRng = $<HTMLInputElement>('distRng');
-const applyDist = (v: number): void => {
-  $('distLbl').textContent = `Дальность: ${v} м`;
-  camera.far = v + 120;
-  camera.updateProjectionMatrix();
-  if (scene.fog instanceof THREE.Fog) {
-    scene.fog.far = v;
-    scene.fog.near = Math.round(v * 0.35);
-  }
-};
-distRng.addEventListener('pointerdown', (e) => e.stopPropagation());
-distRng.addEventListener('input', () => applyDist(Number(distRng.value)));
-
-let fpsCap = 60;
-let lastFrameT = 0;
-const capRow = document.createElement('div');
-capRow.className = 'row';
-capRow.style.marginTop = '8px';
-capRow.innerHTML = `<button data-cap="60">60 FPS</button><button data-cap="90">90 FPS</button><button data-cap="120">120 FPS</button>`;
-$('tabGfx').appendChild(capRow);
-
-const origRaf = window.requestAnimationFrame.bind(window);
-window.requestAnimationFrame = (cb: FrameRequestCallback): number =>
-  origRaf((now) => {
-    if (fpsCap < 120 && now - lastFrameT < 1000 / fpsCap - 1.5) {
-      window.requestAnimationFrame(cb);
-      return;
-    }
-    lastFrameT = now;
-    cb(now);
-  });
-
-capRow.addEventListener('click', (e) => {
-  const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-cap]');
-  if (!b) return;
-  fpsCap = Number(b.dataset.cap);
-  capRow.querySelectorAll('button').forEach((x) => {
-    x.style.background = x === b ? '#c84b2a' : '';
-  });
-});
-dSet.style.background = 'linear-gradient(180deg,#151921f2,#0d1016f7)';
-dSet.style.borderLeft = '1px solid #ffffff22';
-dSet.style.padding = '12px';
-
-const tabBar = dSet.querySelector<HTMLElement>('.row');
-if (tabBar) {
-  tabBar.style.cssText = 'display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:8px 0 12px';
-  const names: Record<string, string> = { gfx: 'Графика', hud: 'Управление', adm: 'Админ' };
-  const paintTabs = (active: string): void => {
-    tabBar.querySelectorAll<HTMLButtonElement>('button[data-st]').forEach((b) => {
-      const k = b.dataset.st || '';
-      if (names[k]) b.textContent = names[k];
-      b.style.cssText = `padding:8px 6px;border-radius:8px;border:1px solid ${k === active ? '#e06d3b' : '#ffffff24'};background:${k === active ? '#c84b2a' : '#1d232e'};color:#fff;font-weight:600`;
-    });
-  };
-  paintTabs('gfx');
-  tabBar.addEventListener('click', (e) => {
-    const k = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-st]')?.dataset.st;
-    if (k) paintTabs(k);
-  });
-}
-
-const addLbl = (parent: HTMLElement, before: Element | null, text: string): void => {
-  if (!before) return;
-  const el = document.createElement('div');
-  el.textContent = text;
-  el.style.cssText = 'margin:10px 0 4px;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:#9aa6b8';
-  parent.insertBefore(el, before);
-};
-
-const tabGfx = $('tabGfx');
-addLbl(tabGfx, tabGfx.querySelector('button[data-pr]')?.parentElement ?? null, 'Графика');
-addLbl(tabGfx, tabGfx.querySelector('button[data-fog]')?.parentElement ?? null, 'Туман');
-addLbl(tabGfx, $('tFps'), 'Счётчик кадров');
-addLbl(tabGfx, distWrap, 'Прорисовка');
-addLbl(tabGfx, capRow, 'Лимит FPS');
-
-const tabHud = $('tabHud');
-addLbl(tabHud, $('hudTarget'), 'Кнопка на экране');
-addLbl(tabHud, tabHud.querySelector('button[data-mv]')?.parentElement ?? null, 'Сдвиг');
-addLbl(tabHud, tabHud.querySelector('button[data-sc]')?.parentElement ?? null, 'Размер');
-addLbl(tabHud, sensBox, 'Чувствительность');
-
-const tabAdm = $('tabAdm');
-addLbl(tabAdm, $('admAuth'), 'Доступ');
-addLbl(tabAdm, $('admFly'), 'Режим');
-addLbl(tabAdm, $('admItem').parentElement, 'Выдача предмета');
-addLbl(tabAdm, $('admX').parentElement, 'Телепорт по координатам');
-addLbl(tabAdm, $('admBot').parentElement, 'Боты');
-fpsCap = 120;
-
-const watchHpDeath = (): void => {
-  origRaf(watchHpDeath);
-    if (performance.now() < respawnBusyUntil) return;
-  const deadNow = !player.alive || player.hp <= 0;
-  if (deadNow && deadBox.style.display !== 'flex') {
-    player.alive = false;
-    lastDeath = { x: player.pos.x, z: player.pos.z };
-    deadBox.style.display = 'flex';
-    renderDead();
-  }
-};
-origRaf(watchHpDeath);
-const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-const actx = AudioCtx ? new AudioCtx() : null;
-window.addEventListener('pointerdown', () => {
-  if (actx && actx.state === 'suspended') void actx.resume();
-});
-const noiseShot = (dur: number, cutoff: number, vol: number): void => {
-  if (!actx || actx.state !== 'running') return;
-  const len = Math.floor(actx.sampleRate * dur);
-  const buf = actx.createBuffer(1, len, actx.sampleRate);
-  const ch = buf.getChannelData(0);
-  for (let i = 0; i < len; i++) ch[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.28));
-  const src = actx.createBufferSource();
-  src.buffer = buf;
-  const flt = actx.createBiquadFilter();
-  flt.type = 'lowpass';
-  flt.frequency.setValueAtTime(cutoff, actx.currentTime);
-  const gain = actx.createGain();
-  gain.gain.setValueAtTime(vol, actx.currentTime);
-  gain.gain.exponentialRampToValueAtTime(0.001, actx.currentTime + dur);
-  src.connect(flt);
-  flt.connect(gain);
-  gain.connect(actx.destination);
-  src.start();
-};
-
-$('bAttack').addEventListener('pointerdown', () => {
-  const held = player.inventory.hotbar[player.inventory.selected]?.id;
-  if (held === 'ak') noiseShot(0.14, 1500, 0.24);
-  else if (held === 'rifle') noiseShot(0.2, 1100, 0.28);
-  else if (held === 'revolver') noiseShot(0.12, 1900, 0.22);
-});
-const beep = (f0: number, f1: number, dur: number, type: OscillatorType, vol: number): void => {
-  if (!actx || actx.state !== 'running') return;
-  const t = actx.currentTime;
-  const osc = actx.createOscillator();
-  const gain = actx.createGain();
-  osc.type = type;
-  osc.frequency.setValueAtTime(f0, t);
-  osc.frequency.exponentialRampToValueAtTime(Math.max(40, f1), t + dur);
-  gain.gain.setValueAtTime(vol, t);
-  gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
-  osc.connect(gain);
-  gain.connect(actx.destination);
-  osc.start(t);
-  osc.stop(t + dur);
-};
-setInterval(() => {
-  if (!actx || actx.state !== 'running' || !player.alive || Math.random() > 0.45) return;
-  const base = 2400 + Math.random() * 1400;
-  beep(base, base + 550, 0.06, 'sine', 0.025);
-  setTimeout(() => beep(base + 400, base - 250, 0.08, 'sine', 0.022), 95);
-}, 4200);
-const unlockAudio = (): void => {
-  if (!actx) return;
-  if (actx.state !== 'running') void actx.resume();
-};
-
-let respawnBusyUntil = 0;
-const doSpawn = (bag: BagPoint | null): void => {
-  unlockAudio();
-  if (bag) {
-    const cd = performance.now() + 30000;
-    for (const o of sleepBags) if (Math.hypot(o.x - bag.x, o.z - bag.z) <= 60) o.cdUntil = cd;
-  }
-  respawnBusyUntil = performance.now() + 1500;
-  deadBox.style.display = 'none';
-  if (bag) respawn(bag.x, bag.z);
-  else respawn();
-};
-
-deadBox.addEventListener('pointerup', (e) => {
-  const btn = (e.target as HTMLElement | null)?.closest('button');
-  if (!btn || btn.disabled) return;
-  const txt = (btn.textContent ?? '').trim();
-  if (txt.toLowerCase() === 'пляж') {
-    doSpawn(null);
-    return;
-  }
-  const m = txt.match(/^Спалка (\d+)/);
-  if (!m) return;
-  const bag = sleepBags[Number(m[1]) - 1];
-  if (!bag || performance.now() < bag.cdUntil) return;
-  doSpawn(bag);
-});
-window.addEventListener('error', (e) => toast(`ERR:${e.lineno}:${e.message}`));
-window.addEventListener('unhandledrejection', (e) => toast(`REJ:${String(e.reason)}`));
-(() => {
-  const cDeep = new THREE.Color(0x0b4870);     // глубокая вода
-  const cShallow = new THREE.Color(0x22b5b5);  // бирюзовое мелководье у берега
-  const cSand = new THREE.Color(0xe6cf95);     // мокрый/сухой песок пляжа
-  const cGrass1 = new THREE.Color(0x3f7d2c);   // сочная трава у берега
-  const cGrass2 = new THREE.Color(0x28541c);   // густая тёмная зелень в глубине
-  const cRock = new THREE.Color(0x6e7378);     // скалы и вершины
-
-  // Делаем мелкую траву (InstancedMesh) насыщеннее
-  scene.traverse((o) => {
-    if (o instanceof THREE.InstancedMesh && o.material instanceof THREE.MeshLambertMaterial) {
-      if (o.material.color.g > o.material.color.r) {
-        o.material.color.setHex(0x3b8026);
-      }
-    }
-  });
-
-  const paintChunk = (m: THREE.Mesh): void => {
-    if (m.userData.painted) return;
-    const pos = m.geometry.attributes.position;
-    if (!pos || pos.count < 100) return;
-
-    m.updateMatrixWorld(true);
-    const cols = new Float32Array(pos.count * 3);
-    const v = new THREE.Vector3();
-    const tmp = new THREE.Color();
-
-    for (let i = 0; i < pos.count; i++) {
-      v.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld);
-      const y = v.y;
-      // Лёгкий шум по координатам, чтобы размыть прямую линию стыка песка и травы
-      const n = Math.sin(v.x * 0.18) * Math.cos(v.z * 0.18) * 0.55 + Math.sin((v.x + v.z) * 0.07) * 0.35;
-      const h = y + n;
-
-      if (y < 0.25) {
-        // Вода: переход от глубокого синего к бирюзовому у самого берега
-        const t = THREE.MathUtils.clamp((y + 4.5) / 4.75, 0, 1);
-        tmp.copy(cDeep).lerp(cShallow, t * t);
-      } else if (h < 2.1) {
-        // Пляж и плавный переход в траву
-        const t = THREE.MathUtils.clamp((h - 1.1) / 1.0, 0, 1);
-        tmp.copy(cSand).lerp(cGrass1, t * t * (3 - 2 * t));
-      } else if (h < 14) {
-        // Разные оттенки травы на холмах
-        const t = THREE.MathUtils.clamp((h - 2.1) / 11.9, 0, 1);
-        tmp.copy(cGrass1).lerp(cGrass2, t);
-      } else {
-        // Каменистые верхушки
-        const t = THREE.MathUtils.clamp((h - 14) / 6, 0, 1);
-        tmp.copy(cGrass2).lerp(cRock, t);
-      }
-
-      cols[i * 3] = tmp.r;
-      cols[i * 3 + 1] = tmp.g;
-      cols[i * 3 + 2] = tmp.b;
-    }
-
-    m.geometry.setAttribute('color', new THREE.BufferAttribute(cols, 3));
-    if (Array.isArray(m.material)) {
-      m.material.forEach((mat) => { mat.vertexColors = true; mat.needsUpdate = true; });
-    } else if (m.material) {
-      if ('color' in m.material) (m.material as THREE.MeshLambertMaterial).color.setHex(0xffffff);
-      m.material.vertexColors = true;
-      m.material.needsUpdate = true;
-    }
-    m.userData.painted = true;
-  };
-
-  let lastPaint = 0;
-  const tickPaint = (now: number): void => {
-    requestAnimationFrame(tickPaint);
-    if (now - lastPaint < 1200) return;
-    lastPaint = now;
-    scene.traverse((o) => {
-      if (!(o instanceof THREE.Mesh) || o.userData.painted) return;
-      // Цепляем только широкие меши земли/воды (не деревья, ящики и постройки)
-      if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
-      const bb = o.geometry.boundingBox;
-      if (bb && bb.max.x - bb.min.x > 16 && bb.max.z - bb.min.z > 16) {
-        paintChunk(o);
-      }
-    });
-  };
-  requestAnimationFrame(tickPaint);
-})();
-(() => {
-  const makeTex = (baseHex: string, specks: [string, number, number][], repeat: number): THREE.CanvasTexture => {
-    const c = document.createElement('canvas');
-    c.width = 128;
-    c.height = 128;
-    const ctx = c.getContext('2d')!;
-    ctx.fillStyle = baseHex;
-    ctx.fillRect(0, 0, 128, 128);
-    for (const [col, count, size] of specks) {
-      ctx.fillStyle = col;
-      for (let i = 0; i < count; i++) ctx.fillRect(Math.random() * 128, Math.random() * 128, size, size);
-    }
-    const tex = new THREE.CanvasTexture(c);
-    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-    tex.repeat.set(repeat, repeat);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    return tex;
-  };
-
-  const groundTex = makeTex('#ffffff', [['rgba(0,0,0,0.12)', 650, 2], ['rgba(255,255,255,0.16)', 400, 2]], 56);
-  const waterTex = makeTex('#1484b8', [['#38d6e8', 350, 4], ['#094269', 350, 3], ['rgba(255,255,255,0.25)', 160, 2]], 72);
-
-  let waterY = 0;
-  scene.traverse((o) => {
-    // Прячем старые плоские прямоугольники травы (PlaneGeometry 0.18x0.34)
-    if (o instanceof THREE.InstancedMesh && o.geometry instanceof THREE.PlaneGeometry) {
-      o.visible = false;
-    }
-    if (!(o instanceof THREE.Mesh)) return;
-    if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
-    const bb = o.geometry.boundingBox;
-    if (!bb || bb.max.x - bb.min.x <= 16) return;
-
-    const mat = o.material as THREE.MeshLambertMaterial;
-    if (!mat) return;
-    if (mat.color && mat.color.b > mat.color.r * 1.15 && bb.max.y - bb.min.y < 2) {
-      waterY = o.position.y + bb.max.y;
-      o.material = new THREE.MeshPhongMaterial({
-        map: waterTex,
-        color: 0xffffff,
-        specular: 0xfff0cc,
-        shininess: 95,
-        transparent: true,
-        opacity: 0.92,
-      });
-    } else if ('map' in mat) {
-      mat.map = groundTex;
-      mat.needsUpdate = true;
-    }
-  });
-
-  // Объёмные 3D-пучки травы
-  const g1 = new THREE.PlaneGeometry(0.5, 0.48);
-  g1.translate(0, 0.24, 0);
-  const g2 = g1.clone().rotateY(Math.PI / 2);
-  const tuftGeo = new THREE.BufferGeometry();
-  const p1 = g1.attributes.position.array as Float32Array;
-  const p2 = g2.attributes.position.array as Float32Array;
-  const n1 = g1.attributes.normal.array as Float32Array;
-  const n2 = g2.attributes.normal.array as Float32Array;
-  const posArr = new Float32Array(p1.length + p2.length);
-  const normArr = new Float32Array(n1.length + n2.length);
-  posArr.set(p1, 0); posArr.set(p2, p1.length);
-  normArr.set(n1, 0); normArr.set(n2, n1.length);
-  tuftGeo.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
-  tuftGeo.setAttribute('normal', new THREE.BufferAttribute(normArr, 3));
-  tuftGeo.setIndex([0, 2, 1, 2, 3, 1, 4, 6, 5, 6, 7, 5]);
-
-  const TUFT_N = 900;
-  const tufts = new THREE.InstancedMesh(tuftGeo, new THREE.MeshLambertMaterial({ color: 0x3b8026, side: THREE.DoubleSide }), TUFT_N);
-  const ROCK_N = 180;
-  const rocks = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(0.95, 0), new THREE.MeshLambertMaterial({ color: 0x767b80 }), ROCK_N);
-  const FOAM_N = 180;
-  const foamGeo = new THREE.PlaneGeometry(4.2, 1.4);
-  foamGeo.rotateX(-Math.PI / 2);
-  const foamMat = new THREE.MeshBasicMaterial({ color: 0xf0fbff, transparent: true, opacity: 0.55, depthWrite: false });
-  const foam = new THREE.InstancedMesh(foamGeo, foamMat, FOAM_N);
-  tufts.frustumCulled = rocks.frustumCulled = foam.frustumCulled = false;
-  scene.add(tufts, rocks, foam);
-
-  const off = Array.from({ length: TUFT_N }, (_, i) => {
-    const a = i * 2.39996;
-    const r = 1.5 + Math.sqrt(i / TUFT_N) * 52;
-    return { x: Math.cos(a) * r, z: Math.sin(a) * r, ry: (i * 1.9) % Math.PI, sc: 0.8 + (i % 5) * 0.16 };
-  });
-
-  const dummy = new THREE.Object3D();
-  let lastX = 1e9;
-  let lastZ = 1e9;
-
-  const tickEnv = (now: number): void => {
-    requestAnimationFrame(tickEnv);
-    waterTex.offset.x = (now * 0.00005) % 1;
-    waterTex.offset.y = (now * 0.00003) % 1;
-    foamMat.opacity = 0.35 + Math.sin(now * 0.003) * 0.22;
-
-    if (Math.hypot(player.pos.x - lastX, player.pos.z - lastZ) < 2.5) return;
-    lastX = player.pos.x;
-    lastZ = player.pos.z;
-
-    let rIdx = 0;
-    let fIdx = 0;
-    for (let i = 0; i < TUFT_N; i++) {
-      const o = off[i]!;
-      const gx = Math.round((player.pos.x + o.x) * 0.5) * 2 + Math.sin(i) * 0.6;
-      const gz = Math.round((player.pos.z + o.z) * 0.5) * 2 + Math.cos(i) * 0.6;
-      const relY = getHeight(gx, gz) - waterY;
-
-      // Трава начинается там, где кончается песок (relY > 5.8)
-      dummy.position.set(gx, waterY + relY - 0.03, gz);
-      dummy.rotation.set(0, o.ry, 0);
-      dummy.scale.setScalar(relY > 5.8 && relY < 22 ? o.sc : 0.0001);
-      dummy.updateMatrix();
-      tufts.setMatrixAt(i, dummy.matrix);
-
-      // Валуны по всему пляжу (relY от 0.3 до 5.6)
-      if (rIdx < ROCK_N && relY > 0.3 && relY < 5.6 && i % 4 === 0) {
-        dummy.position.set(gx, waterY + relY - 0.18, gz);
-        dummy.rotation.set(o.ry, o.ry * 1.3, o.ry * 0.7);
-        dummy.scale.set(o.sc * 1.3, o.sc * 0.7, o.sc);
-        dummy.updateMatrix();
-        rocks.setMatrixAt(rIdx++, dummy.matrix);
-      }
-
-      // Пенный прибой у самой воды (relY от -0.2 до 0.8)
-      if (fIdx < FOAM_N && relY >= -0.2 && relY <= 0.8 && i % 3 === 0) {
-        dummy.position.set(gx, waterY + Math.max(0.05, relY + 0.05), gz);
-        dummy.rotation.set(0, o.ry, 0);
-        dummy.scale.setScalar(1);
-        dummy.updateMatrix();
-        foam.setMatrixAt(fIdx++, dummy.matrix);
-      }
-    }
-
-    for (; rIdx < ROCK_N; rIdx++) { dummy.scale.setScalar(0.0001); dummy.updateMatrix(); rocks.setMatrixAt(rIdx, dummy.matrix); }
-    for (; fIdx < FOAM_N; fIdx++) { dummy.scale.setScalar(0.0001); dummy.updateMatrix(); foam.setMatrixAt(fIdx, dummy.matrix); }
-
-    tufts.instanceMatrix.needsUpdate = true;
-    rocks.instanceMatrix.needsUpdate = true;
-    foam.instanceMatrix.needsUpdate = true;
-  };
-  requestAnimationFrame(tickEnv);
-})();
-(() => {
-  // 1. Отслеживаем урон, убийцу, дистанцию и время жизни
-  let aliveSince = performance.now();
-  let lastTrackHp = player.hp;
-  let deathInfo = { killer: 'Неизвестно', weapon: '—', dist: 0 };
-
-  const trackCombat = (): void => {
-    requestAnimationFrame(trackCombat);
-    if (player.alive && player.hp < lastTrackHp) {
-      let bestBot: BotEntity | null = null;
-      let bestBotD = 140;
-      for (const b of world.bots) {
-        if (!b.alive) continue;
-        const d = Math.hypot(b.pos.x - player.pos.x, b.pos.z - player.pos.z);
-        if (d < bestBotD) {
-          bestBotD = d;
-          bestBot = b;
-        }
-      }
-      let bestBoarD = 5;
-      for (const br of world.boars) {
-        if (!br.alive) continue;
-        const d = Math.hypot(br.pos.x - player.pos.x, br.pos.z - player.pos.z);
-        if (d < bestBoarD) bestBoarD = d;
-      }
-      if (bestBoarD < 5 && bestBoarD < bestBotD) {
-        deathInfo = { killer: 'Дикий кабан', weapon: 'Клыки', dist: bestBoarD };
-      } else if (bestBot) {
-        const wid = bestBot.inventory.hotbar[0]?.id;
-        deathInfo = {
-          killer: bestBot.name,
-          weapon: wid ? nameRu(wid) : 'Кулаки',
-          dist: bestBotD,
-        };
-      } else if (player.pos.y <= WATER_LEVEL + 0.1) {
-        deathInfo = { killer: 'Утопление', weapon: 'Вода', dist: 0 };
-      } else {
-        deathInfo = { killer: 'Падение / Остров', weapon: '—', dist: 0 };
-      }
-    }
-    lastTrackHp = player.hp;
-  };
-  requestAnimationFrame(trackCombat);
-
-  // 2. Рендер карты с неровностями (hillshading по перепаду высот)
-  const reliefBase = document.createElement('canvas');
-  reliefBase.width = 512;
-  reliefBase.height = 512;
-  (() => {
-    const c = reliefBase.getContext('2d')!;
-    const img = c.createImageData(512, 512);
-    const step = WORLD.SIZE / 512;
-    for (let j = 0; j < 512; j++) {
-      for (let i = 0; i < 512; i++) {
-        const x = (i / 512) * WORLD.SIZE - MAP_HALF;
-        const z = (j / 512) * WORLD.SIZE - MAP_HALF;
-        const h = getHeight(x, z);
-        const hx = getHeight(x + step, z);
-        const hz = getHeight(x, z + step);
-        const shade = clamp(1 + ((h - hx) * 0.65 + (h - hz) * 0.65) * 0.22, 0.52, 1.48);
-
-        let r = 28, g = 88, b = 152;
-        if (h <= WATER_LEVEL) {
-          const depth = clamp(-h / 22, 0, 1);
-          r = 46 - depth * 22;
-          g = 135 - depth * 52;
-          b = 185 - depth * 40;
-        } else if (h < BEACH_MAX) {
-          r = 226 * shade;
-          g = 211 * shade;
-          b = 152 * shade;
-        } else if (h > 22) {
-          const snow = clamp((h - 22) / 14, 0, 1);
-          r = (110 + snow * 125) * shade;
-          g = (115 + snow * 122) * shade;
-          b = (120 + snow * 125) * shade;
-        } else {
-          const k = clamp(h / 22, 0, 1);
-          r = (66 + k * 42) * shade;
-          g = (124 - k * 24) * shade;
-          b = (54 + k * 28) * shade;
-        }
-        const o = (j * 512 + i) * 4;
-        img.data[o] = clamp(r, 0, 255);
-        img.data[o + 1] = clamp(g, 0, 255);
-        img.data[o + 2] = clamp(b, 0, 255);
-        img.data[o + 3] = 255;
-      }
-    }
-    c.putImageData(img, 0, 0);
-  })();
-
-  // 3. Полноэкранная разметка окна смерти в стиле Oxide
-  let selectedBagIdx = -1;
-  deadBox.style.cssText =
-    'position:fixed;inset:0;z-index:9500;background:#111419;display:none;flex-direction:row;align-items:stretch;justify-content:stretch;padding:0;gap:0;font-family:system-ui,-apple-system,sans-serif;color:#fff;pointer-events:auto;touch-action:manipulation';
-
-  deadBox.innerHTML = `
-    <div style="position:relative;flex:1;min-width:0;height:100%;background:#0e2236;overflow:hidden">
-      <canvas id="oxDeadMap" style="width:100%;height:100%;display:block"></canvas>
-    </div>
-    <div style="width:min(38vw,310px);min-width:230px;height:100%;background:#181c22;border-left:1px solid #ffffff1f;display:flex;flex-direction:column;justify-content:space-between;padding:12px 14px;box-sizing:border-box;overflow-y:auto">
-      <div>
-        <div style="text-align:center;font-size:20px;font-weight:800;letter-spacing:.08em;margin-bottom:10px">ВЫ ПОГИБЛИ</div>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px">
-          <div>
-            <div style="font-size:10px;color:#8e98a8;margin-bottom:3px">КТО УБИЛ</div>
-            <div id="oxKiller" style="background:#232830;padding:6px 8px;border-radius:5px;font-size:12px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">—</div>
-          </div>
-          <div>
-            <div style="font-size:10px;color:#8e98a8;margin-bottom:3px">ОРУЖИЕ</div>
-            <div id="oxWeapon" style="background:#232830;padding:6px 8px;border-radius:5px;font-size:12px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">—</div>
-          </div>
-          <div>
-            <div style="font-size:10px;color:#8e98a8;margin-bottom:3px">ДИСТАНЦИЯ</div>
-            <div id="oxDist" style="background:#9e3c2b;padding:6px 8px;border-radius:5px;font-size:12px;font-weight:800;text-align:center">0.0м</div>
-          </div>
-          <div>
-            <div style="font-size:10px;color:#8e98a8;margin-bottom:3px">ПРОЖИТО</div>
-            <div id="oxAlive" style="background:#4b7832;padding:6px 8px;border-radius:5px;font-size:12px;font-weight:800;text-align:center">0м 0с</div>
-          </div>
-        </div>
-        <div style="font-size:13px;font-weight:700;color:#cfd7e3;text-align:center;margin:6px 0">Выберите точку возрождения</div>
-        <div id="oxSpawnList" style="display:flex;flex-direction:column;gap:6px;max-height:34vh;overflow-y:auto"></div>
-      </div>
-      <button id="oxRespawnBtn" style="width:100%;padding:13px;border-radius:6px;border:none;background:#568438;color:#fff;font-size:16px;font-weight:800;letter-spacing:.06em;margin-top:10px;touch-action:manipulation">ВОЗРОДИТЬСЯ</button>
-    </div>
-  `;
-  const fmtAlive = (ms: number): string => {
-    const s = Math.max(0, Math.floor(ms / 1000));
-    const h = Math.floor(s / 3600);
-    const m = Math.floor((s % 3600) / 60);
-    const sec = s % 60;
-    return h > 0 ? `${h}ч ${m}м ${sec}с` : `${m}м ${sec}с`;
-  };
-
-  const drawFullDeathScreen = (): void => {
-    const cv = document.getElementById('oxDeadMap') as HTMLCanvasElement | null;
-    if (!cv) return;
-    const rect = cv.getBoundingClientRect();
-    const W = Math.max(300, Math.round(rect.width || window.innerWidth * 0.65));
-    const H = Math.max(240, Math.round(rect.height || window.innerHeight));
-    cv.width = W;
-    cv.height = H;
-    const c = cv.getContext('2d')!;
-    const size = Math.min(W, H);
-    const ox = (W - size) / 2;
-    const oy = (H - size) / 2;
-    const toX = (wx: number): number => ox + ((wx + MAP_HALF) / WORLD.SIZE) * size;
-    const toY = (wz: number): number => oy + ((wz + MAP_HALF) / WORLD.SIZE) * size;
-
-    c.fillStyle = '#0e2236';
-    c.fillRect(0, 0, W, H);
-    c.drawImage(reliefBase, ox, oy, size, size);
-
-    const cols = 8;
-    const rows = 8;
-    const letters = 'ABCDEFGH';
-    c.strokeStyle = 'rgba(0,0,0,0.28)';
-    c.lineWidth = 1;
-    c.font = 'bold 10px sans-serif';
-    for (let i = 0; i <= cols; i++) {
-      const gx = ox + (i / cols) * size;
-      c.beginPath();
-      c.moveTo(gx, oy);
-      c.lineTo(gx, oy + size);
-      c.stroke();
-      if (i < cols) {
-        c.fillStyle = 'rgba(255,255,255,0.75)';
-        c.fillText(letters[i]!, gx + 4, oy + 12);
-      }
-    }
-    for (let j = 0; j <= rows; j++) {
-      const gy = oy + (j / rows) * size;
-      c.beginPath();
-      c.moveTo(ox, gy);
-      c.lineTo(ox + size, gy);
-      c.stroke();
-      if (j < rows) {
-        c.fillStyle = 'rgba(255,255,255,0.75)';
-        c.fillText(String(j + 1), ox + 4, gy + 24);
-      }
-    }
-
-    c.strokeStyle = '#9e7346';
-    c.lineWidth = 2.5;
-    for (const r of world.roads) {
-      c.beginPath();
-      c.moveTo(toX(r.a.x), toY(r.a.z));
-      c.lineTo(toX(r.b.x), toY(r.b.z));
-      c.stroke();
-    }
-
-    c.font = 'bold 11px sans-serif';
-    c.textAlign = 'center';
-    for (const p of world.pois) {
-      const px = toX(p.pos.x);
-      const py = toY(p.pos.z);
-      c.fillStyle = '#fff';
-      c.fillRect(px - 3, py - 3, 6, 6);
-      c.strokeStyle = '#000';
-      c.lineWidth = 3;
-      c.strokeText(p.name.toUpperCase(), px, py + 14);
-      c.fillText(p.name.toUpperCase(), px, py + 14);
-    }
-    c.textAlign = 'left';
-
-    const now = performance.now();
-    sleepBags.forEach((b, i) => {
-      const bx = toX(b.x);
-      const by = toY(b.z);
-      const ready = now >= b.cdUntil;
-      c.fillStyle = selectedBagIdx === i ? '#ffd23a' : ready ? '#4caf50' : '#777';
-      c.beginPath();
-      c.arc(bx, by, 7, 0, Math.PI * 2);
-      c.fill();
-      c.strokeStyle = '#000';
-      c.lineWidth = 2;
-      c.stroke();
-      c.fillStyle = '#fff';
-      c.font = 'bold 10px sans-serif';
-      c.fillText(`Спалка ${i + 1}`, bx + 9, by + 3);
-    });
-
-    const dp = lastDeath ?? { x: player.pos.x, z: player.pos.z };
-    const dx = toX(dp.x);
-    const dy = toY(dp.z);
-    c.fillStyle = '#c83228';
-    c.beginPath();
-    c.arc(dx, dy, 10, 0, Math.PI * 2);
-    c.fill();
-    c.strokeStyle = '#fff';
-    c.lineWidth = 2;
-    c.stroke();
-    c.beginPath();
-    c.moveTo(dx - 4, dy - 4);
-    c.lineTo(dx + 4, dy + 4);
-    c.moveTo(dx + 4, dy - 4);
-    c.lineTo(dx - 4, dy + 4);
-    c.stroke();
-
-    const kEl = document.getElementById('oxKiller');
-    const wEl = document.getElementById('oxWeapon');
-    const dEl = document.getElementById('oxDist');
-    const aEl = document.getElementById('oxAlive');
-    if (kEl) kEl.textContent = deathInfo.killer;
-    if (wEl) wEl.textContent = deathInfo.weapon;
-    if (dEl) dEl.textContent = `${deathInfo.dist.toFixed(1)}м`;
-    if (aEl) aEl.textContent = fmtAlive(now - aliveSince);
-
-    const listEl = document.getElementById('oxSpawnList');
-    if (listEl) {
-      let html = `<button data-sidx="-1" style="display:flex;align-items:center;gap:8px;padding:9px 10px;border-radius:6px;border:1px solid ${selectedBagIdx === -1 ? '#7cb342' : '#ffffff22'};background:${selectedBagIdx === -1 ? '#2a3326' : '#232830'};color:#fff;font-size:13px;font-weight:700;text-align:left;touch-action:manipulation"><span>↻</span><span>Случайная точка</span></button>`;
-      sleepBags.forEach((b, i) => {
-        const left = Math.max(0, Math.ceil((b.cdUntil - now) / 1000));
-        const active = selectedBagIdx === i;
-        html += `<button data-sidx="${i}" ${left > 0 ? 'disabled' : ''} style="display:flex;justify-content:space-between;align-items:center;padding:9px 10px;border-radius:6px;border:1px solid ${active ? '#7cb342' : '#ffffff22'};background:${active ? '#2a3326' : '#232830'};color:#fff;font-size:13px;font-weight:700;opacity:${left > 0 ? 0.5 : 1};touch-action:manipulation"><span>Спалка #${i + 1}</span><span style="font-size:11px;color:#9aa6b8">${left > 0 ? left + 'с' : 'Готово'}</span></button>`;
-      });
-      listEl.innerHTML = html;
-    }
-  };
-
-  document.getElementById('oxSpawnList')?.addEventListener(
-    'pointerdown',
-    (e) => {
-            const b = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('button[data-sidx]');
-      if (!b || b.disabled) return;
-      e.stopImmediatePropagation();
-      selectedBagIdx = Number(b.dataset.sidx);
-      drawFullDeathScreen();
-    },
-    true,
-  );
-
-  document.getElementById('oxRespawnBtn')?.addEventListener(
-    'pointerdown',
-    (e) => {
-      e.stopImmediatePropagation();
-      e.preventDefault();
-      unlockAudio();
-      const bag = selectedBagIdx >= 0 ? sleepBags[selectedBagIdx] ?? null : null;
-      if (bag && performance.now() < bag.cdUntil) {
-        toast('Спалка на перезарядке');
-        return;
-      }
-      if (bag) {
-        const cd = performance.now() + 30000;
-        for (const o of sleepBags) if (Math.hypot(o.x - bag.x, o.z - bag.z) <= 60) o.cdUntil = cd;
-      }
-      respawnBusyUntil = performance.now() + 2000;
-      const oldDead = document.getElementById('dead');
-      if (oldDead) oldDead.style.display = 'none';
-
-      if (bag) respawn(bag.x, bag.z);
-      else respawn();
-
-      aliveSince = performance.now();
-      lastTrackHp = player.hp;
-      selectedBagIdx = -1;
-      deadBox.style.display = 'none';
-      toast(bag ? 'Возрождение на спалке' : 'Возрождение на пляже');
-    },
-    true,
-  );
-
-  let lastRedraw = 0;
-  const watchFullDead = (now: number): void => {
-    requestAnimationFrame(watchFullDead);
-    const oldDead = document.getElementById('dead');
-    if (oldDead && oldDead.style.display === 'flex') {
-      oldDead.style.display = 'none';
-      if (deadBox.style.display !== 'flex') {
-        lastDeath = { x: player.pos.x, z: player.pos.z };
-        deadBox.style.display = 'flex';
-        drawFullDeathScreen();
-      }
-    }
-    if (deadBox.style.display === 'flex' && now - lastRedraw > 900) {
-      lastRedraw = now;
-      drawFullDeathScreen();
-    }
-  };
-  requestAnimationFrame(watchFullDead);
-})();
-// ───────────── АВТОФИКС: КАМЕРА, РЕНДЕР И ВОЗРОЖДЕНИЕ ─────────────
-(() => {
-  // 1. Снимаем тормозящий ограничитель FPS и перезапускаем рендер
-  fpsCap = 120;
-
-  // 2. Чиним поворот экрана (заменяем zoneR без сломанного synthMove)
-  const oldR = document.getElementById('zoneR');
-  if (oldR) {
-    const newR = oldR.cloneNode(true) as HTMLElement;
-    oldR.replaceWith(newR);
-    let rId = -1;
-    let rx = 0;
-    let ry = 0;
-    let moved = 0;
-    newR.addEventListener('pointerdown', (e) => {
-      if (rId !== -1) return;
-      rId = e.pointerId;
-      try { newR.setPointerCapture(e.pointerId); } catch {}
-      rx = e.clientX;
-      ry = e.clientY;
-      moved = 0;
-    });
-    newR.addEventListener('pointermove', (e) => {
-      if (e.pointerId !== rId) return;
-      const mul = sens.all * (camera.fov < 60 ? sens.ads : sens.hip);
-      const dx = (e.clientX - rx) * mul;
-      const dy = (e.clientY - ry) * mul;
-      rx = e.clientX;
-      ry = e.clientY;
-      moved += Math.abs(dx) + Math.abs(dy);
-      player.yaw -= dx * 0.0045;
-      player.pitch = clamp(player.pitch - dy * 0.0045, -1.5, 1.5);
-    });
-    const endR = (e: PointerEvent): void => {
-      if (e.pointerId !== rId) return;
-      rId = -1;
-      if (e.pointerType === 'mouse' && moved < 4 && e.type === 'pointerup') doAttack();
-    };
-    newR.addEventListener('pointerup', endR);
-    newR.addEventListener('pointercancel', endR);
-  }
-
-  // 3. Чиним выбор спалки и кнопку «ВОЗРОДИТЬСЯ»
-  let pickedIdx = -1;
-  const listEl = document.getElementById('oxSpawnList');
-  const respBtn = document.getElementById('oxRespawnBtn');
-
-  if (listEl) {
-    const cleanList = listEl.cloneNode(true) as HTMLElement;
-    listEl.replaceWith(cleanList);
-    const pick = (e: Event): void => {
-      const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('button[data-sidx]');
-      if (!btn || btn.disabled) return;
-      e.stopPropagation();
-      pickedIdx = Number(btn.dataset.sidx);
-      cleanList.querySelectorAll<HTMLButtonElement>('button[data-sidx]').forEach((b) => {
-        const active = Number(b.dataset.sidx) === pickedIdx;
-        b.style.borderColor = active ? '#7cb342' : '#ffffff22';
-        b.style.background = active ? '#2a3326' : '#232830';
-      });
-    };
-    cleanList.addEventListener('click', pick);
-    cleanList.addEventListener('pointerup', pick);
-  }
-
-  if (respBtn) {
-    const cleanResp = respBtn.cloneNode(true) as HTMLElement;
-    respBtn.replaceWith(cleanResp);
-    const doResp = (e: Event): void => {
-      e.stopPropagation();
-      e.preventDefault();
-      unlockAudio();
-      const bag = pickedIdx >= 0 ? (sleepBags[pickedIdx] ?? null) : null;
-      if (bag && performance.now() < bag.cdUntil) {
-        toast('Спалка на перезарядке');
-        return;
-      }
-      if (bag) {
-        const cd = performance.now() + 30000;
-        for (const o of sleepBags) {
-          if (Math.hypot(o.x - bag.x, o.z - bag.z) <= 60) o.cdUntil = cd;
-        }
-      }
-      respawnBusyUntil = performance.now() + 3000;
-      const oldDead = document.getElementById('dead');
-      if (oldDead) oldDead.style.display = 'none';
-      deadBox.style.display = 'none';
-
-      if (bag) respawn(bag.x, bag.z);
-      else respawn();
-
-      camera.position.set(player.pos.x, player.pos.y + EYE, player.pos.z);
-      updateChunks();
-      streamStatics();
-      saveSolo();
-
-      pickedIdx = -1;
-      toast(bag ? 'Возрождение на спалке' : 'Возрождение на пляже');
-    };
-    cleanResp.addEventListener('click', doResp);
-    cleanResp.addEventListener('pointerup', doResp);
-  }
-})();
-// ───────────── ФИКС ЗАВИСАНИЯ 3D-ЭКРАНА, КАМЕРЫ И ВОЗРОЖДЕНИЯ ─────────────
-(() => {
-  // 1. Возвращаем родной requestAnimationFrame (снимаем заморозку рендера)
-  window.requestAnimationFrame = origRaf;
-  lastT = performance.now();
-  origRaf(frame);
-
-  // 2. Чиним поворот камеры на iPhone Safari (убираем сломанный synthMove)
-  const oldR = document.getElementById('zoneR');
-  if (oldR) {
-    const newR = oldR.cloneNode(true) as HTMLElement;
-    oldR.replaceWith(newR);
-    let rId = -1;
-    let rx = 0;
-    let ry = 0;
-    let moved = 0;
-
-    newR.addEventListener('pointerdown', (e) => {
-      if (rId !== -1) return;
-      rId = e.pointerId;
-      try { newR.setPointerCapture(e.pointerId); } catch {}
-      rx = e.clientX;
-      ry = e.clientY;
-      moved = 0;
-    });
-
-    newR.addEventListener('pointermove', (e) => {
-      if (e.pointerId !== rId) return;
-      const mul = sens.all * (camera.fov < 60 ? sens.ads : sens.hip);
-      const dx = (e.clientX - rx) * mul;
-      const dy = (e.clientY - ry) * mul;
-      rx = e.clientX;
-      ry = e.clientY;
-      moved += Math.abs(dx) + Math.abs(dy);
-      player.yaw -= dx * 0.0045;
-      player.pitch = clamp(player.pitch - dy * 0.0045, -1.5, 1.5);
-    });
-
-    const endR = (e: PointerEvent): void => {
-      if (e.pointerId !== rId) return;
-      rId = -1;
-      if (e.pointerType === 'mouse' && moved < 4 && e.type === 'pointerup') doAttack();
-    };
-    newR.addEventListener('pointerup', endR);
-    newR.addEventListener('pointercancel', endR);
-  }
-
-  // 3. Гарантированный перенос на пляж или спалку при нажатии на любую кнопку возрождения
-  let pickedBag = -1;
-
-  const teleportRespawn = (bagIdx: number): void => {
-    unlockAudio();
-    const bag = bagIdx >= 0 ? (sleepBags[bagIdx] ?? null) : null;
-    if (bag && performance.now() < bag.cdUntil) {
-      toast('Спалка на перезарядке');
-      return;
-    }
-    if (bag) {
-      const cd = performance.now() + 30000;
-      for (const o of sleepBags) {
-        if (Math.hypot(o.x - bag.x, o.z - bag.z) <= 60) o.cdUntil = cd;
-      }
-    }
-
-    respawnBusyUntil = performance.now() + 3000;
-    const oldDead = document.getElementById('dead');
-    if (oldDead) oldDead.style.display = 'none';
-    deadBox.style.display = 'none';
-
-    if (bag) respawn(bag.x, bag.z);
-    else respawn();
-
-    camera.position.set(player.pos.x, player.pos.y + EYE, player.pos.z);
-    camera.rotation.set(player.pitch, player.yaw, 0);
-    updateChunks();
-    streamStatics();
-    renderer.render(scene, camera);
-    saveSolo();
-
-    pickedBag = -1;
-    toast(bag ? 'Возрождение на спалке' : 'Возрождение на пляже');
-  };
-
-  const handleDeadTap = (e: Event): void => {
-    const btn = (e.target as HTMLElement | null)?.closest('button');
-    if (!btn || btn.disabled) return;
-    e.stopImmediatePropagation();
-    e.preventDefault();
-
-    const sidx = btn.dataset.sidx;
-    if (sidx !== undefined) {
-      pickedBag = Number(sidx);
-      deadBox.querySelectorAll<HTMLButtonElement>('button[data-sidx]').forEach((b) => {
-        const active = Number(b.dataset.sidx) === pickedBag;
-        b.style.borderColor = active ? '#7cb342' : '#ffffff22';
-        b.style.background = active ? '#2a3326' : '#232830';
-      });
-      return;
-    }
-
-    if (btn.id === 'oxRespawnBtn') {
-      teleportRespawn(pickedBag);
-      return;
-    }
-
-    const txt = (btn.textContent ?? '').trim();
-    if (txt.toLowerCase().startsWith('пляж')) {
-      teleportRespawn(-1);
-      return;
-    }
-    const m = txt.match(/^Спалка\s*#?(\d+)/i);
-    if (m) {
-      teleportRespawn(Number(m[1]) - 1);
-    }
-  };
-
-  deadBox.addEventListener('pointerup', handleDeadTap, true);
-  deadBox.addEventListener('click', handleDeadTap, true);
-})();
