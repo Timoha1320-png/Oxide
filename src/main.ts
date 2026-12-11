@@ -3438,7 +3438,7 @@ requestAnimationFrame(frame);
     openFullSet(!dSet.classList.contains('open'));
   }, true);
 })();
-// ───────────── OXIDE UI: ФИНАЛЬНЫЙ МОДУЛЬ (ЧАСТЬ 1) ─────────────
+// ───────────── OXIDE UI: ИСПРАВЛЕННЫЙ МОДУЛЬ (ЧАСТЬ 1) ─────────────
 (() => {
   const st = document.createElement('style');
   st.textContent = `
@@ -3527,7 +3527,7 @@ requestAnimationFrame(frame);
     );
   }
 
-  // Кровь при попадании (RED / BLACK / CYAN)
+  // Цветные брызги крови при попадании
   const hitColors: Record<string, string> = { red: '#e52525', black: '#1c1f24', cyan: '#19c8e6' };
   const spawnBloodSplash = (): void => {
     const mode = localStorage.getItem('oxide_hitcol_v1') || 'red';
@@ -3551,7 +3551,6 @@ requestAnimationFrame(frame);
       wasHit = active;
     }, 40);
   }
-
   // ───────────── OXIDE UI: ФИНАЛЬНЫЙ МОДУЛЬ (ЧАСТЬ 2) ─────────────
   const dSet = document.getElementById('dSet');
   const openFullSet = (open: boolean): void => {
@@ -3573,7 +3572,7 @@ requestAnimationFrame(frame);
             <button class="ox-tab active" data-oxtab="sens">ЧУВСТВИТЕЛЬНОСТЬ</button>
             <button class="ox-tab" data-oxtab="gfx">ГРАФИКА</button>
             <button class="ox-tab" data-oxtab="hud">УПРАВЛЕНИЕ</button>
-            <button class="ox-tab" data-oxtab="sys">СИСТЕМА / АДМИН</button>
+            <button class="ox-tab" data-oxtab="sys">СИСТЕМА</button>
           </div>
         </div>
         <div class="ox-ver">RELIZOXIDE v1.0</div>
@@ -3656,15 +3655,15 @@ requestAnimationFrame(frame);
             <span class="ox-row-lbl">СБРОСИТЬ СОХРАНЕНИЕ МИРА</span>
             <div class="ox-seg"><button id="oxSysWipe" style="background:#611;color:#fff">СБРОСИТЬ ВСЁ</button></div>
           </div>
-          <div class="ox-sec">АДМИН-КОМАНДЫ</div>
+          <div class="ox-sec">КОМАНДЫ</div>
           <div class="ox-row">
-            <input id="oxAdmCmdInp" placeholder="/admin admin1 или /fly" style="flex:1;padding:8px;border-radius:5px;border:1px solid #fff3;background:#141b26;color:#fff;font-size:14px;-webkit-user-select:text;user-select:text">
+            <input id="oxAdmCmdInp" placeholder="Введите команду..." style="flex:1;padding:8px;border-radius:5px;border:1px solid #fff3;background:#141b26;color:#fff;font-size:14px;-webkit-user-select:text;user-select:text">
             <div class="ox-seg"><button id="oxAdmCmdRun" style="background:#c84b2a;color:#fff">ВЫПОЛНИТЬ</button></div>
           </div>
         </div>
       </div>
     `;
-
+    // ───────────── OXIDE UI: ФИНАЛЬНЫЙ МОДУЛЬ (ЧАСТЬ 3) ─────────────
     const syncGameSettingsUI = (): void => {
       const s = { all: 1, hip: 1, ads: 0.6, ...JSON.parse(localStorage.getItem('oxide_sens_v1') || '{}') };
       (['all', 'hip', 'ads'] as const).forEach((k) => {
@@ -3688,7 +3687,6 @@ requestAnimationFrame(frame);
     };
     syncGameSettingsUI();
 
-    // ───────────── OXIDE UI: ФИНАЛЬНЫЙ МОДУЛЬ (ЧАСТЬ 3) ─────────────
     dSet.querySelectorAll<HTMLButtonElement>('.ox-tab').forEach((tab) => {
       tab.addEventListener('click', () => {
         dSet.querySelectorAll('.ox-tab').forEach((t) => t.classList.remove('active'));
@@ -3751,12 +3749,6 @@ requestAnimationFrame(frame);
       location.reload();
     });
 
-    document.getElementById('oxSysSuicide')?.addEventListener('click', () => {
-      openFullSet(false);
-      const dead = document.getElementById('dead');
-      if (dead) dead.style.display = 'flex';
-    });
-
     document.getElementById('oxSetClose')?.addEventListener('pointerup', (e) => {
       e.stopPropagation();
       e.preventDefault();
@@ -3775,27 +3767,26 @@ requestAnimationFrame(frame);
       true,
     );
 
-    // Визуальный редактор кнопок поверх экрана (ОТМЕНА / СБРОС / СОХРАНИТЬ)
+    const uiRoot = document.getElementById('ui') || document.body;
     const hudOverlay = document.createElement('div');
     hudOverlay.id = 'oxHudEditor';
     hudOverlay.style.cssText =
-      'position:fixed;inset:0;z-index:9600;background:rgba(10,16,24,.45);display:none;pointer-events:auto;touch-action:none';
+      'position:fixed;inset:0;z-index:45;background:rgba(10,16,24,.55);display:none;pointer-events:auto;touch-action:none';
     hudOverlay.innerHTML = `
-      <div style="position:fixed;top:max(14px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);background:#141a24e6;border:1px solid #ffffff33;border-radius:8px;padding:8px 14px;font-size:12px;font-weight:700;color:#fff;text-align:center">
-        Перетаскивайте кнопки пальцем · Нажмите на кнопку для выбора размера
+      <div style="position:fixed;top:max(14px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);z-index:70;background:#141a24f0;border:1px solid #ffffff33;border-radius:8px;padding:8px 14px;font-size:12px;font-weight:700;color:#fff;text-align:center;pointer-events:auto">
+        Нажмите на любую кнопку и перетащите пальцем
         <div id="oxHudSizeBar" style="display:flex;gap:8px;justify-content:center;margin-top:6px">
-          <button data-sz="-0.1" style="padding:4px 12px;border-radius:5px;background:#263040;color:#fff;border:1px solid #fff3">Меньше −</button>
-          <button data-sz="0.1" style="padding:4px 12px;border-radius:5px;background:#263040;color:#fff;border:1px solid #fff3">Больше +</button>
+          <button data-sz="-0.1" style="padding:5px 14px;border-radius:5px;background:#263040;color:#fff;border:1px solid #fff3">Меньше −</button>
+          <button data-sz="0.1" style="padding:5px 14px;border-radius:5px;background:#263040;color:#fff;border:1px solid #fff3">Больше +</button>
         </div>
       </div>
-      <div style="position:fixed;bottom:max(16px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);display:flex;gap:10px;padding:8px;background:#10151ee6;border:2px dashed #e53935;border-radius:10px">
-        <button id="hudEdCancel" style="min-width:96px;padding:11px 14px;border:none;border-radius:6px;background:#e5483b;color:#fff;font-weight:800;font-size:13px">ОТМЕНА</button>
-        <button id="hudEdDefault" style="min-width:96px;padding:11px 14px;border:none;border-radius:6px;background:#699eb8;color:#fff;font-weight:800;font-size:13px">СБРОС</button>
-        <button id="hudEdSave" style="min-width:96px;padding:11px 14px;border:none;border-radius:6px;background:#68b832;color:#fff;font-weight:800;font-size:13px">СОХРАНИТЬ</button>
+      <div style="position:fixed;bottom:max(16px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);z-index:70;display:flex;gap:10px;padding:8px;background:#10151ef0;border:2px dashed #e53935;border-radius:10px;pointer-events:auto">
+        <button id="hudEdCancel" style="min-width:92px;padding:11px 12px;border:none;border-radius:6px;background:#e5483b;color:#fff;font-weight:800;font-size:13px">ОТМЕНА</button>
+        <button id="hudEdDefault" style="min-width:92px;padding:11px 12px;border:none;border-radius:6px;background:#699eb8;color:#fff;font-weight:800;font-size:13px">СБРОС</button>
+        <button id="hudEdSave" style="min-width:92px;padding:11px 12px;border:none;border-radius:6px;background:#68b832;color:#fff;font-weight:800;font-size:13px">СОХРАНИТЬ</button>
       </div>
     `;
-    document.body.appendChild(hudOverlay);
-
+    uiRoot.appendChild(hudOverlay);
     // ───────────── OXIDE UI: ФИНАЛЬНЫЙ МОДУЛЬ (ЧАСТЬ 4) ─────────────
     const editableIds = ['bAttack', 'bUse', 'bJump', 'bSprint', 'bAds', 'hotbar', 'menu'];
     let draftAdj: Record<string, { x: number; y: number; s: number }> = JSON.parse(localStorage.getItem('oxide_hud_v1') || '{}');
@@ -3821,8 +3812,9 @@ requestAnimationFrame(frame);
       for (const id of editableIds) {
         const el = document.getElementById(id);
         if (!el) continue;
-        el.style.zIndex = on ? '9650' : '';
-        el.style.outline = on ? (id === selectedBtnId ? '2px solid #ffd23a' : '2px dashed #ffffff88') : '';
+        el.style.zIndex = on ? '60' : '';
+        el.style.pointerEvents = on ? 'auto' : '';
+        el.style.outline = on ? (id === selectedBtnId ? '2px solid #ffd23a' : '2px dashed #ffffff99') : '';
       }
     };
 
@@ -3850,7 +3842,7 @@ requestAnimationFrame(frame);
           baseY = cur.y;
           for (const oid of editableIds) {
             const oel = document.getElementById(oid);
-            if (oel) oel.style.outline = oid === selectedBtnId ? '2px solid #ffd23a' : '2px dashed #ffffff88';
+            if (oel) oel.style.outline = oid === selectedBtnId ? '2px solid #ffd23a' : '2px dashed #ffffff99';
           }
         },
         true,
@@ -3896,17 +3888,236 @@ requestAnimationFrame(frame);
     });
   }
 
-  // Подпись «Пляж» в окне смерти
-  const listEl = document.getElementById('oxSpawnList');
-  if (listEl) {
-    const fixLabels = (): void => {
-      const firstBtn = listEl.querySelector<HTMLButtonElement>('button[data-sidx="-1"]');
-      if (firstBtn && !firstBtn.textContent?.includes('Пляж')) {
-        firstBtn.innerHTML = '<span>↻</span><span>Пляж (случайная точка)</span>';
-      }
-    };
-    new MutationObserver(fixLabels).observe(listEl, { childList: true });
-    fixLabels();
-  }
-})();
+  // Полноэкранное окно смерти с картой, статистикой и спалками
+  type BagItem = { x: number; z: number; cdUntil: number };
+  const bags: BagItem[] = JSON.parse(localStorage.getItem('oxide_bags_v1') || '[]');
+  const saveBags = (): void => localStorage.setItem('oxide_bags_v1', JSON.stringify(bags));
 
+  const menuEl = document.getElementById('menu');
+  if (menuEl && !document.getElementById('bAddBag')) {
+    const bBagBtn = document.createElement('button');
+    bBagBtn.id = 'bAddBag';
+    bBagBtn.className = 'pb';
+    bBagBtn.textContent = 'Спалка';
+    bBagBtn.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      if (bags.length >= 3) bags.shift();
+      bags.push({ x: player.pos.x, z: player.pos.z, cdUntil: 0 });
+      saveBags();
+      toast(`Спалка поставлена (${bags.length}/3)`);
+    });
+    menuEl.appendChild(bBagBtn);
+  }
+  // ───────────── OXIDE UI: ФИНАЛЬНЫЙ МОДУЛЬ (ЧАСТЬ 5) ─────────────
+  let aliveStart = performance.now();
+  let deathPlace = { x: player.pos.x, z: player.pos.z };
+  let pickedIdx = -1;
+
+  const deathScreen = document.createElement('div');
+  deathScreen.id = 'oxFullDeath';
+  deathScreen.style.cssText =
+    'position:fixed;inset:0;z-index:9700;background:#111419;display:none;flex-direction:row;color:#fff;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;pointer-events:auto;touch-action:manipulation';
+  deathScreen.innerHTML = `
+    <div style="position:relative;flex:1;min-width:0;height:100%;background:#0e2236;overflow:hidden">
+      <canvas id="oxFullDeathMap" style="width:100%;height:100%;display:block"></canvas>
+    </div>
+    <div style="width:min(38vw,310px);min-width:230px;height:100%;background:#181c22;border-left:1px solid #ffffff1f;display:flex;flex-direction:column;justify-content:space-between;padding:12px 14px;overflow-y:auto">
+      <div>
+        <div style="text-align:center;font-size:20px;font-weight:800;letter-spacing:.08em;margin-bottom:10px">ВЫ ПОГИБЛИ</div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px">
+          <div>
+            <div style="font-size:10px;color:#8e98a8;margin-bottom:3px">КТО УБИЛ</div>
+            <div id="oxDKiller" style="background:#232830;padding:6px 8px;border-radius:5px;font-size:12px;font-weight:700">Остров / Бот</div>
+          </div>
+          <div>
+            <div style="font-size:10px;color:#8e98a8;margin-bottom:3px">ОРУЖИЕ</div>
+            <div id="oxDWeapon" style="background:#232830;padding:6px 8px;border-radius:5px;font-size:12px;font-weight:700">—</div>
+          </div>
+          <div>
+            <div style="font-size:10px;color:#8e98a8;margin-bottom:3px">ДИСТАНЦИЯ</div>
+            <div id="oxDDist" style="background:#9e3c2b;padding:6px 8px;border-radius:5px;font-size:12px;font-weight:800;text-align:center">0.0м</div>
+          </div>
+          <div>
+            <div style="font-size:10px;color:#8e98a8;margin-bottom:3px">ПРОЖИТО</div>
+            <div id="oxDAlive" style="background:#4b7832;padding:6px 8px;border-radius:5px;font-size:12px;font-weight:800;text-align:center">0м 0с</div>
+          </div>
+        </div>
+        <div style="font-size:13px;font-weight:700;color:#cfd7e3;text-align:center;margin:6px 0">Выберите точку возрождения</div>
+        <div id="oxDList" style="display:flex;flex-direction:column;gap:6px"></div>
+      </div>
+      <button id="oxDRespBtn" style="width:100%;padding:13px;border-radius:6px;border:none;background:#568438;color:#fff;font-size:16px;font-weight:800;letter-spacing:.06em;margin-top:10px;touch-action:manipulation">ВОЗРОДИТЬСЯ</button>
+    </div>
+  `;
+  document.body.appendChild(deathScreen);
+
+  const mapCache = document.createElement('canvas');
+  mapCache.width = 360;
+  mapCache.height = 360;
+  (() => {
+    const c = mapCache.getContext('2d')!;
+    const img = c.createImageData(360, 360);
+    const half = WORLD.SIZE / 2;
+    for (let j = 0; j < 360; j++) {
+      for (let i = 0; i < 360; i++) {
+        const x = (i / 360) * WORLD.SIZE - half;
+        const z = (j / 360) * WORLD.SIZE - half;
+        const h = getHeight(x, z);
+        let r = 34, g = 104, b = 168;
+        if (h > 0) {
+          if (h < 2.2) { r = 230; g = 215; b = 155; }
+          else if (h > 22) { r = 165; g = 168; b = 172; }
+          else { const k = Math.min(1, h / 22); r = 68 + k * 42; g = 128 - k * 24; b = 56 + k * 28; }
+        }
+        const o = (j * 360 + i) * 4;
+        img.data[o] = r; img.data[o + 1] = g; img.data[o + 2] = b; img.data[o + 3] = 255;
+      }
+    }
+    c.putImageData(img, 0, 0);
+  })();
+
+  const renderDeathMapAndList = (): void => {
+    const cv = document.getElementById('oxFullDeathMap') as HTMLCanvasElement | null;
+    if (cv) {
+      const rect = cv.getBoundingClientRect();
+      const W = Math.max(280, Math.round(rect.width || window.innerWidth * 0.62));
+      const H = Math.max(220, Math.round(rect.height || window.innerHeight));
+      cv.width = W;
+      cv.height = H;
+      const c = cv.getContext('2d')!;
+      const size = Math.min(W, H);
+      const ox = (W - size) / 2;
+      const oy = (H - size) / 2;
+      const half = WORLD.SIZE / 2;
+      const toX = (wx: number): number => ox + ((wx + half) / WORLD.SIZE) * size;
+      const toY = (wz: number): number => oy + ((wz + half) / WORLD.SIZE) * size;
+
+      c.fillStyle = '#0e2236';
+      c.fillRect(0, 0, W, H);
+      c.drawImage(mapCache, ox, oy, size, size);
+
+      const letters = 'ABCDEFGH';
+      c.strokeStyle = 'rgba(0,0,0,0.3)';
+      c.lineWidth = 1;
+      c.font = 'bold 10px sans-serif';
+      for (let i = 0; i <= 8; i++) {
+        const gx = ox + (i / 8) * size;
+        const gy = oy + (i / 8) * size;
+        c.beginPath(); c.moveTo(gx, oy); c.lineTo(gx, oy + size); c.stroke();
+        c.beginPath(); c.moveTo(ox, gy); c.lineTo(ox + size, gy); c.stroke();
+        if (i < 8) {
+          c.fillStyle = '#ffffffcc';
+          c.fillText(letters[i]!, gx + 4, oy + 12);
+          c.fillText(String(i + 1), ox + 4, gy + 22);
+        }
+      }
+
+      c.strokeStyle = '#9e7346';
+      c.lineWidth = 2;
+      for (const r of world.roads) {
+        c.beginPath(); c.moveTo(toX(r.a.x), toY(r.a.z)); c.lineTo(toX(r.b.x), toY(r.b.z)); c.stroke();
+      }
+
+      const now = performance.now();
+      bags.forEach((b, i) => {
+        const bx = toX(b.x);
+        const by = toY(b.z);
+        c.fillStyle = pickedIdx === i ? '#ffd23a' : now >= b.cdUntil ? '#4caf50' : '#777';
+        c.beginPath(); c.arc(bx, by, 7, 0, Math.PI * 2); c.fill();
+        c.fillStyle = '#fff';
+        c.fillText(`Спалка ${i + 1}`, bx + 9, by + 3);
+      });
+
+      const dx = toX(deathPlace.x);
+      const dy = toY(deathPlace.z);
+      c.fillStyle = '#c83228';
+      c.beginPath(); c.arc(dx, dy, 9, 0, Math.PI * 2); c.fill();
+      c.strokeStyle = '#fff';
+      c.lineWidth = 2;
+      c.beginPath();
+      c.moveTo(dx - 4, dy - 4); c.lineTo(dx + 4, dy + 4);
+      c.moveTo(dx + 4, dy - 4); c.lineTo(dx - 4, dy + 4);
+      c.stroke();
+    }
+
+    const sec = Math.max(0, Math.floor((performance.now() - aliveStart) / 1000));
+    const aEl = document.getElementById('oxDAlive');
+    if (aEl) aEl.textContent = `${Math.floor(sec / 60)}м ${sec % 60}с`;
+
+    let nearestBot: BotEntity | null = null;
+    let bestD = 120;
+    for (const b of world.bots) {
+      if (!b.alive) continue;
+      const d = Math.hypot(b.pos.x - deathPlace.x, b.pos.z - deathPlace.z);
+      if (d < bestD) { bestD = d; nearestBot = b; }
+    }
+    const kEl = document.getElementById('oxDKiller');
+    const dEl = document.getElementById('oxDDist');
+    if (kEl) kEl.textContent = nearestBot ? nearestBot.name : 'Остров / Суицид';
+    if (dEl) dEl.textContent = nearestBot ? `${bestD.toFixed(1)}м` : '0.0м';
+
+    const list = document.getElementById('oxDList');
+    if (list) {
+      const now = performance.now();
+      let html = `<button data-bidx="-1" style="padding:10px;border-radius:6px;border:1px solid ${pickedIdx === -1 ? '#7cb342' : '#ffffff22'};background:${pickedIdx === -1 ? '#2a3326' : '#232830'};color:#fff;font-weight:700;text-align:left">↻ Пляж (случайная точка)</button>`;
+      bags.forEach((b, i) => {
+        const left = Math.max(0, Math.ceil((b.cdUntil - now) / 1000));
+        html += `<button data-bidx="${i}" ${left > 0 ? 'disabled' : ''} style="display:flex;justify-content:space-between;padding:10px;border-radius:6px;border:1px solid ${pickedIdx === i ? '#7cb342' : '#ffffff22'};background:${pickedIdx === i ? '#2a3326' : '#232830'};color:#fff;font-weight:700;opacity:${left > 0 ? 0.5 : 1}"><span>Спалка #${i + 1}</span><span>${left > 0 ? left + 'с' : 'Готово'}</span></button>`;
+      });
+      list.innerHTML = html;
+    }
+  };
+
+  const openFullDeath = (): void => {
+    deathPlace = { x: player.pos.x, z: player.pos.z };
+    deathScreen.style.display = 'flex';
+    renderDeathMapAndList();
+  };
+
+  document.getElementById('oxSysSuicide')?.addEventListener('click', () => {
+    openFullSet(false);
+    player.hp = 0;
+    player.alive = false;
+    openFullDeath();
+  });
+
+  document.getElementById('oxDList')?.addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('button[data-bidx]');
+    if (!b || b.disabled) return;
+    pickedIdx = Number(b.dataset.bidx);
+    renderDeathMapAndList();
+  });
+
+  document.getElementById('oxDRespBtn')?.addEventListener('click', () => {
+    const bag = pickedIdx >= 0 ? (bags[pickedIdx] ?? null) : null;
+    if (bag && performance.now() < bag.cdUntil) {
+      toast('Спалка на перезарядке');
+      return;
+    }
+    if (bag) {
+      bag.cdUntil = performance.now() + 30000;
+      saveBags();
+    }
+    deathScreen.style.display = 'none';
+    const oldDead = document.getElementById('dead');
+    if (oldDead) oldDead.style.display = 'none';
+
+    document.getElementById('bResp')?.click();
+    if (bag) {
+      player.pos.x = bag.x;
+      player.pos.z = bag.z;
+      player.pos.y = getHeight(bag.x, bag.z) + 0.2;
+    }
+    aliveStart = performance.now();
+    pickedIdx = -1;
+    toast(bag ? 'Возрождение на спалке' : 'Возрождение на пляже');
+  });
+
+  setInterval(() => {
+    const oldDead = document.getElementById('dead');
+    if (oldDead && oldDead.style.display === 'flex' && deathScreen.style.display !== 'flex') {
+      oldDead.style.display = 'none';
+      openFullDeath();
+    }
+  }, 200);
+})();
