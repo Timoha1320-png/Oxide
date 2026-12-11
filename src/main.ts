@@ -3360,25 +3360,22 @@ window.addEventListener('unhandledrejection', (e) => toast(`REJ:${String(e.reaso
     ctx.fillRect(0, 0, 128, 128);
     for (const [col, count, size] of specks) {
       ctx.fillStyle = col;
-      for (let i = 0; i < count; i++) {
-        ctx.fillRect(Math.random() * 128, Math.random() * 128, size, size);
-      }
+      for (let i = 0; i < count; i++) ctx.fillRect(Math.random() * 128, Math.random() * 128, size, size);
     }
     const tex = new THREE.CanvasTexture(c);
-    tex.wrapS = THREE.RepeatWrapping;
-    tex.wrapT = THREE.RepeatWrapping;
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
     tex.repeat.set(repeat, repeat);
     tex.colorSpace = THREE.SRGBColorSpace;
     return tex;
   };
 
-  // 1. Фактура земли и живая вода с пенной кромкой у берега
-  const groundTex = makeTex('#ffffff', [['rgba(0,0,0,0.09)', 550, 2], ['rgba(255,255,255,0.12)', 350, 2]], 48);
-  const waterTex = makeTex('#1484b8', [['#2ec4d6', 280, 4], ['#0b4d78', 320, 3], ['rgba(255,255,255,0.18)', 120, 2]], 64);
+  const groundTex = makeTex('#ffffff', [['rgba(0,0,0,0.12)', 650, 2], ['rgba(255,255,255,0.16)', 400, 2]], 56);
+  const waterTex = makeTex('#1484b8', [['#38d6e8', 350, 4], ['#094269', 350, 3], ['rgba(255,255,255,0.25)', 160, 2]], 72);
 
+  let waterY = 0;
   scene.traverse((o) => {
-    // Прячем старые плоские прямоугольники травы, торчащие на песке
-    if (o instanceof THREE.InstancedMesh && o.count === 260) {
+    // Прячем старые плоские прямоугольники травы (PlaneGeometry 0.18x0.34)
+    if (o instanceof THREE.InstancedMesh && o.geometry instanceof THREE.PlaneGeometry) {
       o.visible = false;
     }
     if (!(o instanceof THREE.Mesh)) return;
@@ -3388,24 +3385,25 @@ window.addEventListener('unhandledrejection', (e) => toast(`REJ:${String(e.reaso
 
     const mat = o.material as THREE.MeshLambertMaterial;
     if (!mat) return;
-    if (o.position.y <= 1.2 && mat.color && mat.color.b > mat.color.r * 1.2) {
+    if (mat.color && mat.color.b > mat.color.r * 1.15 && bb.max.y - bb.min.y < 2) {
+      waterY = o.position.y + bb.max.y;
       o.material = new THREE.MeshPhongMaterial({
         map: waterTex,
         color: 0xffffff,
         specular: 0xfff0cc,
         shininess: 95,
         transparent: true,
-        opacity: 0.9,
+        opacity: 0.92,
       });
-    } else if ('map' in mat && !mat.map) {
+    } else if ('map' in mat) {
       mat.map = groundTex;
       mat.needsUpdate = true;
     }
   });
 
-  // 2. Пучки травы из 2 скрещенных плоскостей (растут строго выше песка)
-  const g1 = new THREE.PlaneGeometry(0.45, 0.42);
-  g1.translate(0, 0.21, 0);
+  // Объёмные 3D-пучки травы
+  const g1 = new THREE.PlaneGeometry(0.5, 0.48);
+  g1.translate(0, 0.24, 0);
   const g2 = g1.clone().rotateY(Math.PI / 2);
   const tuftGeo = new THREE.BufferGeometry();
   const p1 = g1.attributes.position.array as Float32Array;
@@ -3414,40 +3412,28 @@ window.addEventListener('unhandledrejection', (e) => toast(`REJ:${String(e.reaso
   const n2 = g2.attributes.normal.array as Float32Array;
   const posArr = new Float32Array(p1.length + p2.length);
   const normArr = new Float32Array(n1.length + n2.length);
-  posArr.set(p1, 0);
-  posArr.set(p2, p1.length);
-  normArr.set(n1, 0);
-  normArr.set(n2, n1.length);
+  posArr.set(p1, 0); posArr.set(p2, p1.length);
+  normArr.set(n1, 0); normArr.set(n2, n1.length);
   tuftGeo.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
   tuftGeo.setAttribute('normal', new THREE.BufferAttribute(normArr, 3));
   tuftGeo.setIndex([0, 2, 1, 2, 3, 1, 4, 6, 5, 6, 7, 5]);
 
   const TUFT_N = 900;
-  const tuftMat = new THREE.MeshLambertMaterial({ color: 0x3b8026, side: THREE.DoubleSide });
-  const tufts = new THREE.InstancedMesh(tuftGeo, tuftMat, TUFT_N);
-  tufts.frustumCulled = false;
-  scene.add(tufts);
-
-  // 3. Прибрежные камни и пенная полоса прибоя вокруг игрока
-  const ROCK_N = 140;
-  const rockGeo = new THREE.DodecahedronGeometry(0.85, 0);
-  const rockMat = new THREE.MeshLambertMaterial({ color: 0x7b8084 });
-  const rocks = new THREE.InstancedMesh(rockGeo, rockMat, ROCK_N);
-  rocks.frustumCulled = false;
-  scene.add(rocks);
-
-  const FOAM_N = 120;
-  const foamGeo = new THREE.PlaneGeometry(3.4, 1.1);
+  const tufts = new THREE.InstancedMesh(tuftGeo, new THREE.MeshLambertMaterial({ color: 0x3b8026, side: THREE.DoubleSide }), TUFT_N);
+  const ROCK_N = 180;
+  const rocks = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(0.95, 0), new THREE.MeshLambertMaterial({ color: 0x767b80 }), ROCK_N);
+  const FOAM_N = 180;
+  const foamGeo = new THREE.PlaneGeometry(4.2, 1.4);
   foamGeo.rotateX(-Math.PI / 2);
-  const foamMat = new THREE.MeshBasicMaterial({ color: 0xeaf9ff, transparent: true, opacity: 0.45, depthWrite: false });
+  const foamMat = new THREE.MeshBasicMaterial({ color: 0xf0fbff, transparent: true, opacity: 0.55, depthWrite: false });
   const foam = new THREE.InstancedMesh(foamGeo, foamMat, FOAM_N);
-  foam.frustumCulled = false;
-  scene.add(foam);
+  tufts.frustumCulled = rocks.frustumCulled = foam.frustumCulled = false;
+  scene.add(tufts, rocks, foam);
 
-  const tuftOff = Array.from({ length: TUFT_N }, (_, i) => {
+  const off = Array.from({ length: TUFT_N }, (_, i) => {
     const a = i * 2.39996;
-    const r = 1.5 + Math.sqrt(i / TUFT_N) * 44;
-    return { x: Math.cos(a) * r, z: Math.sin(a) * r, ry: (i * 1.9) % Math.PI, sc: 0.75 + (i % 5) * 0.14 };
+    const r = 1.5 + Math.sqrt(i / TUFT_N) * 52;
+    return { x: Math.cos(a) * r, z: Math.sin(a) * r, ry: (i * 1.9) % Math.PI, sc: 0.8 + (i % 5) * 0.16 };
   });
 
   const dummy = new THREE.Object3D();
@@ -3456,42 +3442,41 @@ window.addEventListener('unhandledrejection', (e) => toast(`REJ:${String(e.reaso
 
   const tickEnv = (now: number): void => {
     requestAnimationFrame(tickEnv);
-    waterTex.offset.x = (now * 0.00004) % 1;
+    waterTex.offset.x = (now * 0.00005) % 1;
     waterTex.offset.y = (now * 0.00003) % 1;
-    foamMat.opacity = 0.3 + Math.sin(now * 0.0025) * 0.18;
+    foamMat.opacity = 0.35 + Math.sin(now * 0.003) * 0.22;
 
-    if (Math.hypot(player.pos.x - lastX, player.pos.z - lastZ) < 3) return;
+    if (Math.hypot(player.pos.x - lastX, player.pos.z - lastZ) < 2.5) return;
     lastX = player.pos.x;
     lastZ = player.pos.z;
 
     let rIdx = 0;
     let fIdx = 0;
     for (let i = 0; i < TUFT_N; i++) {
-      const o = tuftOff[i]!;
-      // Привязка к мировой сетке 2м, чтобы трава не "ездила" за ногами
+      const o = off[i]!;
       const gx = Math.round((player.pos.x + o.x) * 0.5) * 2 + Math.sin(i) * 0.6;
       const gz = Math.round((player.pos.z + o.z) * 0.5) * 2 + Math.cos(i) * 0.6;
-      const gy = getHeight(gx, gz);
+      const relY = getHeight(gx, gz) - waterY;
 
-      // Трава растёт только там, где песок уже перешёл в зелень (gy > 3.6)
-      dummy.position.set(gx, gy - 0.03, gz);
+      // Трава начинается там, где кончается песок (relY > 5.8)
+      dummy.position.set(gx, waterY + relY - 0.03, gz);
       dummy.rotation.set(0, o.ry, 0);
-      dummy.scale.setScalar(gy > 3.6 && gy < 16 ? o.sc : 0.0001);
+      dummy.scale.setScalar(relY > 5.8 && relY < 22 ? o.sc : 0.0001);
       dummy.updateMatrix();
       tufts.setMatrixAt(i, dummy.matrix);
 
-      // На пляже (gy от 0.6 до 3.4) раскидываем валуны и гальку
-      if (rIdx < ROCK_N && gy > 0.6 && gy < 3.4 && i % 6 === 0) {
-        dummy.position.set(gx, gy - 0.15, gz);
+      // Валуны по всему пляжу (relY от 0.3 до 5.6)
+      if (rIdx < ROCK_N && relY > 0.3 && relY < 5.6 && i % 4 === 0) {
+        dummy.position.set(gx, waterY + relY - 0.18, gz);
         dummy.rotation.set(o.ry, o.ry * 1.3, o.ry * 0.7);
-        dummy.scale.set(o.sc * 1.2, o.sc * 0.65, o.sc);
+        dummy.scale.set(o.sc * 1.3, o.sc * 0.7, o.sc);
         dummy.updateMatrix();
         rocks.setMatrixAt(rIdx++, dummy.matrix);
       }
 
-      // У кромки воды (gy около 0.1..0.5) кладем пену прибоя
-      if (fIdx < FOAM_N && gy >= 0.05 && gy <= 0.55 && i % 5 === 0) {
-        dummy.position.set(gx, gy + 0.04, gz);
+      // Пенный прибой у самой воды (relY от -0.2 до 0.8)
+      if (fIdx < FOAM_N && relY >= -0.2 && relY <= 0.8 && i % 3 === 0) {
+        dummy.position.set(gx, waterY + Math.max(0.05, relY + 0.05), gz);
         dummy.rotation.set(0, o.ry, 0);
         dummy.scale.setScalar(1);
         dummy.updateMatrix();
@@ -3499,16 +3484,8 @@ window.addEventListener('unhandledrejection', (e) => toast(`REJ:${String(e.reaso
       }
     }
 
-    for (; rIdx < ROCK_N; rIdx++) {
-      dummy.scale.setScalar(0.0001);
-      dummy.updateMatrix();
-      rocks.setMatrixAt(rIdx, dummy.matrix);
-    }
-    for (; fIdx < FOAM_N; fIdx++) {
-      dummy.scale.setScalar(0.0001);
-      dummy.updateMatrix();
-      foam.setMatrixAt(fIdx, dummy.matrix);
-    }
+    for (; rIdx < ROCK_N; rIdx++) { dummy.scale.setScalar(0.0001); dummy.updateMatrix(); rocks.setMatrixAt(rIdx, dummy.matrix); }
+    for (; fIdx < FOAM_N; fIdx++) { dummy.scale.setScalar(0.0001); dummy.updateMatrix(); foam.setMatrixAt(fIdx, dummy.matrix); }
 
     tufts.instanceMatrix.needsUpdate = true;
     rocks.instanceMatrix.needsUpdate = true;
