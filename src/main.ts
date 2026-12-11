@@ -3014,3 +3014,427 @@ requestAnimationFrame(frame);
   addCloseX(document.getElementById('panel'), () => hideEl('panel'));
   addCloseX(document.getElementById('chatrow'), () => hideEl('chatrow'));
 })();
+// ───────────── ПОЛНОЭКРАННЫЕ НАСТРОЙКИ И НОРМАЛЬНЫЙ ЧАТ (ЧАСТЬ 1) ─────────────
+(() => {
+  const st = document.createElement('style');
+  st.textContent = `
+    #dSet.ox-full {
+      position: fixed !important;
+      inset: 0 !important;
+      width: 100vw !important;
+      height: 100vh !important;
+      max-width: none !important;
+      right: auto !important;
+      left: 0 !important;
+      top: 0 !important;
+      bottom: 0 !important;
+      transform: none !important;
+      margin: 0 !important;
+      padding: 0 !important;
+      z-index: 9200 !important;
+      background: linear-gradient(135deg, rgba(16, 24, 34, 0.94), rgba(10, 15, 22, 0.97)) !important;
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      display: none;
+      flex-direction: row;
+      color: #fff;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    #dSet.ox-full.open { display: flex !important; }
+    .ox-nav {
+      width: min(32vw, 230px);
+      min-width: 155px;
+      height: 100%;
+      background: rgba(8, 12, 18, 0.55);
+      border-right: 1px solid rgba(255, 255, 255, 0.1);
+      padding: max(16px, env(safe-area-inset-top)) 0 max(16px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    .ox-title {
+      font-size: 20px;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      padding: 4px 16px 18px;
+      color: #fff;
+    }
+    .ox-tabs { display: flex; flex-direction: column; gap: 4px; }
+    .ox-tab {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      width: 100%;
+      text-align: left;
+      padding: 12px 16px;
+      border: none;
+      border-left: 3px solid transparent;
+      border-radius: 0;
+      background: transparent;
+      color: #9aa6b8;
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      touch-action: manipulation;
+    }
+    .ox-tab.active {
+      background: linear-gradient(90deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.03));
+      border-left-color: #fff;
+      color: #fff;
+    }
+    .ox-ver { padding: 8px 16px; font-size: 10px; color: #6f7c8f; }
+    .ox-body {
+      flex: 1;
+      height: 100%;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      touch-action: pan-y;
+      padding: max(56px, calc(env(safe-area-inset-top) + 46px)) max(20px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) 20px;
+    }
+    .ox-close {
+      position: fixed;
+      top: max(12px, env(safe-area-inset-top));
+      right: max(14px, env(safe-area-inset-right));
+      z-index: 9210;
+      width: 40px;
+      height: 40px;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      background: rgba(15, 20, 28, 0.9);
+      color: #fff;
+      font-size: 22px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      touch-action: manipulation;
+    }
+    .ox-sec {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      color: #8f9db2;
+      margin: 14px 0 6px;
+      text-transform: uppercase;
+    }
+    .ox-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: rgba(255, 255, 255, 0.07);
+      border: 1px solid rgba(255, 255, 255, 0.06);
+      border-radius: 4px;
+      padding: 10px 14px;
+      margin-bottom: 6px;
+    }
+    .ox-row-lbl { font-size: 13px; font-weight: 700; letter-spacing: 0.03em; color: #e6ecf5; }
+    .ox-row-val { font-size: 13px; font-weight: 700; color: #fff; min-width: 44px; text-align: right; }
+    .ox-slider-wrap { display: flex; align-items: center; gap: 12px; min-width: min(44vw, 240px); }
+    .ox-slider {
+      -webkit-appearance: none;
+      appearance: none;
+      flex: 1;
+      height: 6px;
+      border-radius: 3px;
+      background: rgba(0, 0, 0, 0.55);
+      outline: none;
+      touch-action: pan-x;
+    }
+    .ox-slider::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 28px;
+      height: 18px;
+      border-radius: 3px;
+      background: #fff;
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+    }
+    .ox-seg { display: flex; gap: 4px; }
+    .ox-seg button {
+      padding: 6px 12px;
+      border-radius: 4px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(0, 0, 0, 0.45);
+      color: #b7c2d4;
+      font-size: 11px;
+      font-weight: 700;
+      touch-action: manipulation;
+    }
+    .ox-seg button.active { background: #fff; color: #111; border-color: #fff; }
+    #chatlog.ox-chatlog {
+      position: fixed !important;
+      left: max(12px, env(safe-area-inset-left)) !important;
+      bottom: 132px !important;
+      top: auto !important;
+      width: min(76vw, 330px) !important;
+      max-height: 145px !important;
+      overflow-y: auto !important;
+      padding: 8px 10px !important;
+      border-radius: 10px !important;
+      background: linear-gradient(180deg, rgba(10, 14, 20, 0.62), rgba(10, 14, 20, 0.82)) !important;
+      border: 1px solid rgba(255, 255, 255, 0.12) !important;
+      font-size: 12px !important;
+      line-height: 1.4 !important;
+      color: #f1f5fb !important;
+      z-index: 22 !important;
+    }
+    #chatrow.ox-chatrow {
+      position: fixed !important;
+      left: max(12px, env(safe-area-inset-left)) !important;
+      bottom: 82px !important;
+      top: auto !important;
+      right: auto !important;
+      width: min(84vw, 350px) !important;
+      padding: 6px !important;
+      border-radius: 10px !important;
+      background: rgba(12, 17, 25, 0.94) !important;
+      border: 1px solid rgba(255, 255, 255, 0.22) !important;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55) !important;
+      display: none;
+      align-items: center !important;
+      gap: 6px !important;
+      z-index: 45 !important;
+    }
+    #chatrow.ox-chatrow input {
+      flex: 1 !important;
+      min-width: 0 !important;
+      height: 36px !important;
+      padding: 0 10px !important;
+      border-radius: 7px !important;
+      border: 1px solid rgba(255, 255, 255, 0.18) !important;
+      background: rgba(255, 255, 255, 0.08) !important;
+      color: #fff !important;
+      font-size: 15px !important;
+    }
+    #chatrow.ox-chatrow button {
+      height: 36px !important;
+      min-width: 38px !important;
+      padding: 0 10px !important;
+      border-radius: 7px !important;
+      font-weight: 700 !important;
+      touch-action: manipulation !important;
+    }
+  `;
+  document.head.appendChild(st);
+
+  const cLog = document.getElementById('chatlog');
+  const cRow = document.getElementById('chatrow');
+  if (cLog) cLog.classList.add('ox-chatlog');
+  if (cRow) {
+    cRow.classList.add('ox-chatrow');
+    cRow.querySelectorAll('.close-x').forEach((n) => n.remove());
+    const xChat = document.createElement('button');
+    xChat.textContent = '×';
+    xChat.style.cssText = 'background:#283140;border:1px solid rgba(255,255,255,0.2);color:#fff;font-size:18px';
+    const hideChat = (e: Event): void => {
+      e.stopPropagation();
+      e.preventDefault();
+      cRow.style.display = 'none';
+      const inp = cRow.querySelector('input');
+      if (inp) inp.blur();
+    };
+    xChat.addEventListener('pointerup', hideChat);
+    xChat.addEventListener('click', hideChat);
+    cRow.appendChild(xChat);
+  }
+  // ───────────── ПОЛНОЭКРАННЫЕ НАСТРОЙКИ И НОРМАЛЬНЫЙ ЧАТ (ЧАСТЬ 2) ─────────────
+  const dSet = document.getElementById('dSet');
+  if (!dSet) return;
+  dSet.classList.add('ox-full');
+  dSet.style.right = 'auto';
+
+  const savedSens = { all: 1, hip: 1, ads: 0.6, ...JSON.parse(localStorage.getItem('oxide_sens_v1') || '{}') };
+  const saveS = (): void => localStorage.setItem('oxide_sens_v1', JSON.stringify(savedSens));
+
+  dSet.innerHTML = `
+    <button id="oxSetClose" class="ox-close">×</button>
+    <div class="ox-nav">
+      <div>
+        <div class="ox-title">НАСТРОЙКИ</div>
+        <div class="ox-tabs">
+          <button class="ox-tab active" data-oxtab="sens">ЧУВСТВИТЕЛЬНОСТЬ</button>
+          <button class="ox-tab" data-oxtab="gfx">ГРАФИКА</button>
+          <button class="ox-tab" data-oxtab="hud">УПРАВЛЕНИЕ</button>
+          <button class="ox-tab" data-oxtab="sys">СИСТЕМА</button>
+        </div>
+      </div>
+      <div class="ox-ver">RELIZOXIDE v1.0</div>
+    </div>
+    <div class="ox-body">
+      <div id="oxPane-sens">
+        <div class="ox-sec">ЧУВСТВИТЕЛЬНОСТЬ КАМЕРЫ</div>
+        <div class="ox-row">
+          <span class="ox-row-lbl">ОБЩАЯ ЧУВСТВИТЕЛЬНОСТЬ</span>
+          <div class="ox-slider-wrap">
+            <span class="ox-row-val" id="val-all">${Math.round(savedSens.all * 100)}%</span>
+            <input class="ox-slider" type="range" min="20" max="250" step="5" value="${Math.round(savedSens.all * 100)}" data-skey="all">
+          </div>
+        </div>
+        <div class="ox-row">
+          <span class="ox-row-lbl">ОТ БЕДРА</span>
+          <div class="ox-slider-wrap">
+            <span class="ox-row-val" id="val-hip">${Math.round(savedSens.hip * 100)}%</span>
+            <input class="ox-slider" type="range" min="20" max="250" step="5" value="${Math.round(savedSens.hip * 100)}" data-skey="hip">
+          </div>
+        </div>
+        <div class="ox-row">
+          <span class="ox-row-lbl">В ПРИЦЕЛЕ (ADS)</span>
+          <div class="ox-slider-wrap">
+            <span class="ox-row-val" id="val-ads">${Math.round(savedSens.ads * 100)}%</span>
+            <input class="ox-slider" type="range" min="15" max="200" step="5" value="${Math.round(savedSens.ads * 100)}" data-skey="ads">
+          </div>
+        </div>
+      </div>
+      <div id="oxPane-gfx" style="display:none">
+        <div class="ox-sec">КАЧЕСТВО И ПРОРИСОВКА</div>
+        <div class="ox-row">
+          <span class="ox-row-lbl">КАЧЕСТВО ГРАФИКИ</span>
+          <div class="ox-seg" id="oxPrSeg">
+            <button data-pr="1">НИЗКОЕ</button>
+            <button data-pr="1.5" class="active">СРЕДНЕЕ</button>
+            <button data-pr="2">ВЫСОКОЕ</button>
+          </div>
+        </div>
+        <div class="ox-row">
+          <span class="ox-row-lbl">ДАЛЬНОСТЬ ПРОРИСОВКИ</span>
+          <div class="ox-slider-wrap">
+            <span class="ox-row-val" id="val-dist">400м</span>
+            <input class="ox-slider" id="oxDistSlider" type="range" min="180" max="800" step="20" value="400">
+          </div>
+        </div>
+      </div>
+      <div id="oxPane-hud" style="display:none">
+        <div class="ox-sec">РАСПОЛОЖЕНИЕ КНОПОК</div>
+        <div class="ox-row">
+          <span class="ox-row-lbl">КНОПКА</span>
+          <select id="oxHudSel" style="background:#1c2330;color:#fff;border:1px solid #fff3;border-radius:5px;padding:6px 10px">
+            <option value="bAttack">Удар / Огонь</option>
+            <option value="bUse">Действие (E)</option>
+            <option value="bJump">Прыжок</option>
+            <option value="bSprint">Спринт</option>
+            <option value="bAds">Прицел</option>
+          </select>
+        </div>
+        <div class="ox-row">
+          <span class="ox-row-lbl">СДВИГ И РАЗМЕР</span>
+          <div class="ox-seg">
+            <button data-hmv="-12,0">←</button>
+            <button data-hmv="12,0">→</button>
+            <button data-hmv="0,-12">↑</button>
+            <button data-hmv="0,12">↓</button>
+            <button data-hsc="-0.1">−</button>
+            <button data-hsc="0.1">+</button>
+            <button id="oxHudReset">СБРОС</button>
+          </div>
+        </div>
+      </div>
+      <div id="oxPane-sys" style="display:none">
+        <div class="ox-sec">ДЕЙСТВИЯ ПЕРСОНАЖА</div>
+        <div class="ox-row">
+          <span class="ox-row-lbl">ПЕРЕРОДИТЬСЯ (СУИЦИД)</span>
+          <div class="ox-seg"><button id="oxSysSuicide" style="background:#9e3c2b;color:#fff">УМЕРЕТЬ</button></div>
+        </div>
+        <div class="ox-row">
+          <span class="ox-row-lbl">СБРОСИТЬ СОХРАНЕНИЕ МИРА</span>
+          <div class="ox-seg"><button id="oxSysWipe" style="background:#611;color:#fff">СБРОСИТЬ ВСЁ</button></div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  dSet.querySelectorAll<HTMLButtonElement>('.ox-tab').forEach((tab) => {
+    tab.addEventListener('click', () => {
+      dSet.querySelectorAll('.ox-tab').forEach((t) => t.classList.remove('active'));
+      tab.classList.add('active');
+      const key = tab.dataset.oxtab;
+      ['sens', 'gfx', 'hud', 'sys'].forEach((p) => {
+        const el = document.getElementById(`oxPane-${p}`);
+        if (el) el.style.display = p === key ? 'block' : 'none';
+      });
+    });
+  });
+
+  dSet.querySelectorAll<HTMLInputElement>('input[data-skey]').forEach((inp) => {
+    inp.addEventListener('input', () => {
+      const k = inp.dataset.skey as 'all' | 'hip' | 'ads';
+      const pct = Number(inp.value);
+      savedSens[k] = +(pct / 100).toFixed(2);
+      const lbl = document.getElementById(`val-${k}`);
+      if (lbl) lbl.textContent = `${pct}%`;
+      saveS();
+    });
+  });
+
+  document.getElementById('oxPrSeg')?.addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-pr]');
+    if (!b) return;
+    document.querySelectorAll('#oxPrSeg button').forEach((x) => x.classList.remove('active'));
+    b.classList.add('active');
+    localStorage.setItem('oxide_pr_v1', b.dataset.pr || '1.5');
+    window.dispatchEvent(new Event('resize'));
+  });
+
+  document.getElementById('oxDistSlider')?.addEventListener('input', (e) => {
+    const v = Number((e.target as HTMLInputElement).value);
+    const lbl = document.getElementById('val-dist');
+    if (lbl) lbl.textContent = `${v}м`;
+  });
+
+  const hudStore: Record<string, { x: number; y: number; s: number }> = JSON.parse(localStorage.getItem('oxide_hud_v1') || '{}');
+  const applyHudBtns = (): void => {
+    for (const [id, a] of Object.entries(hudStore)) {
+      const el = document.getElementById(id);
+      if (el) el.style.transform = `translate(${a.x}px, ${a.y}px) scale(${a.s})`;
+    }
+  };
+
+  dSet.addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement).closest('button');
+    if (!b) return;
+    const id = (document.getElementById('oxHudSel') as HTMLSelectElement | null)?.value || 'bAttack';
+    if (b.dataset.hmv || b.dataset.hsc) {
+      const cur = hudStore[id] ?? { x: 0, y: 0, s: 1 };
+      if (b.dataset.hmv) {
+        const [dx, dy] = b.dataset.hmv.split(',').map(Number) as [number, number];
+        cur.x += dx;
+        cur.y += dy;
+      } else {
+        cur.s = Math.min(1.6, Math.max(0.6, +(cur.s + Number(b.dataset.hsc)).toFixed(2)));
+      }
+      hudStore[id] = cur;
+      localStorage.setItem('oxide_hud_v1', JSON.stringify(hudStore));
+      applyHudBtns();
+    } else if (b.id === 'oxHudReset') {
+      localStorage.removeItem('oxide_hud_v1');
+      for (const k of Object.keys(hudStore)) {
+        const el = document.getElementById(k);
+        if (el) el.style.transform = '';
+        delete hudStore[k];
+      }
+    } else if (b.id === 'oxSysWipe') {
+      localStorage.removeItem('oxide_save_v1');
+      location.reload();
+    } else if (b.id === 'oxSysSuicide') {
+      dSet.classList.remove('open');
+      dSet.style.display = 'none';
+      const dead = document.getElementById('dead');
+      if (dead) dead.style.display = 'flex';
+    }
+  });
+
+  const openFullSet = (open: boolean): void => {
+    dSet.classList.toggle('open', open);
+    dSet.style.display = open ? 'flex' : 'none';
+  };
+  document.getElementById('oxSetClose')?.addEventListener('pointerup', (e) => {
+    e.stopPropagation();
+    e.preventDefault();
+    openFullSet(false);
+  });
+  document.getElementById('bSet')?.addEventListener('pointerdown', (e) => {
+    e.stopImmediatePropagation();
+    e.preventDefault();
+    openFullSet(!dSet.classList.contains('open'));
+  }, true);
+})();
