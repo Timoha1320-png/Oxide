@@ -3438,3 +3438,475 @@ requestAnimationFrame(frame);
     openFullSet(!dSet.classList.contains('open'));
   }, true);
 })();
+// ───────────── OXIDE UI: ФИНАЛЬНЫЙ МОДУЛЬ (ЧАСТЬ 1) ─────────────
+(() => {
+  const st = document.createElement('style');
+  st.textContent = `
+    #dSet.ox-full{position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;max-width:none!important;right:auto!important;left:0!important;top:0!important;bottom:0!important;transform:none!important;margin:0!important;padding:0!important;z-index:9200!important;background:linear-gradient(135deg,rgba(16,24,34,.96),rgba(10,15,22,.98))!important;backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);display:none;flex-direction:row;color:#fff;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+    #dSet.ox-full.open{display:flex!important}
+    .ox-nav{width:min(32vw,230px);min-width:155px;height:100%;background:rgba(8,12,18,.6);border-right:1px solid rgba(255,255,255,.1);padding:max(16px,env(safe-area-inset-top)) 0 max(16px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left));display:flex;flex-direction:column;justify-content:space-between}
+    .ox-title{font-size:20px;font-weight:800;letter-spacing:.08em;padding:4px 16px 18px}
+    .ox-tabs{display:flex;flex-direction:column;gap:4px}
+    .ox-tab{width:100%;text-align:left;padding:12px 16px;border:none;border-left:3px solid transparent;border-radius:0;background:transparent;color:#9aa6b8;font-size:13px;font-weight:700;letter-spacing:.05em;touch-action:manipulation}
+    .ox-tab.active{background:linear-gradient(90deg,rgba(255,255,255,.16),rgba(255,255,255,.03));border-left-color:#fff;color:#fff}
+    .ox-ver{padding:8px 16px;font-size:10px;color:#6f7c8f}
+    .ox-body{flex:1;height:100%;overflow-y:auto;-webkit-overflow-scrolling:touch;touch-action:pan-y;padding:max(56px,calc(env(safe-area-inset-top) + 46px)) max(20px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) 20px}
+    .ox-close{position:fixed;top:max(12px,env(safe-area-inset-top));right:max(14px,env(safe-area-inset-right));z-index:9210;width:40px;height:40px;border-radius:6px;border:1px solid rgba(255,255,255,.25);background:rgba(15,20,28,.92);color:#fff;font-size:22px;font-weight:700;touch-action:manipulation}
+    .ox-sec{font-size:11px;font-weight:700;letter-spacing:.08em;color:#8f9db2;margin:14px 0 6px;text-transform:uppercase}
+    .ox-row{display:flex;align-items:center;justify-content:space-between;gap:12px;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.06);border-radius:4px;padding:10px 14px;margin-bottom:6px}
+    .ox-row-lbl{font-size:13px;font-weight:700;letter-spacing:.03em;color:#e6ecf5}
+    .ox-row-val{font-size:13px;font-weight:700;color:#fff;min-width:44px;text-align:right}
+    .ox-slider-wrap{display:flex;align-items:center;gap:12px;min-width:min(44vw,240px)}
+    .ox-slider{-webkit-appearance:none;appearance:none;flex:1;height:6px;border-radius:3px;background:rgba(0,0,0,.55);outline:none;touch-action:pan-x}
+    .ox-slider::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:28px;height:18px;border-radius:3px;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.6)}
+    .ox-seg{display:flex;gap:4px}
+    .ox-seg button{padding:6px 12px;border-radius:4px;border:1px solid rgba(255,255,255,.16);background:rgba(0,0,0,.45);color:#b7c2d4;font-size:11px;font-weight:700;touch-action:manipulation}
+    .ox-seg button.active{background:#fff;color:#111;border-color:#fff}
+    #chatlog.ox-chatlog{position:fixed!important;left:max(12px,env(safe-area-inset-left))!important;bottom:132px!important;top:auto!important;width:min(76vw,330px)!important;max-height:145px!important;overflow-y:auto!important;padding:8px 10px!important;border-radius:10px!important;background:linear-gradient(180deg,rgba(10,14,20,.62),rgba(10,14,20,.82))!important;border:1px solid rgba(255,255,255,.12)!important;font-size:12px!important;line-height:1.4!important;color:#f1f5fb!important;z-index:22!important}
+    #chatrow.ox-chatrow{position:fixed!important;left:max(12px,env(safe-area-inset-left))!important;bottom:82px!important;top:auto!important;right:auto!important;width:min(84vw,350px)!important;padding:6px!important;border-radius:10px!important;background:rgba(12,17,25,.94)!important;border:1px solid rgba(255,255,255,.22)!important;box-shadow:0 6px 20px rgba(0,0,0,.55)!important;display:none;align-items:center!important;gap:6px!important;z-index:45!important}
+    #chatrow.ox-chatrow input{flex:1!important;min-width:0!important;height:36px!important;padding:0 10px!important;border-radius:7px!important;border:1px solid rgba(255,255,255,.18)!important;background:rgba(255,255,255,.08)!important;color:#fff!important;font-size:15px!important}
+    #chatrow.ox-chatrow button{height:36px!important;min-width:38px!important;padding:0 10px!important;border-radius:7px!important;font-weight:700!important;touch-action:manipulation!important}
+  `;
+  document.head.appendChild(st);
+
+  // Нормальный чат с крестиком
+  const cLog = document.getElementById('chatlog');
+  const cRow = document.getElementById('chatrow');
+  if (cLog) cLog.classList.add('ox-chatlog');
+  if (cRow) {
+    cRow.classList.add('ox-chatrow');
+    cRow.querySelectorAll('.close-x').forEach((n) => n.remove());
+    const xChat = document.createElement('button');
+    xChat.textContent = '×';
+    xChat.style.cssText = 'background:#283140;border:1px solid rgba(255,255,255,.2);color:#fff;font-size:18px';
+    const hideChat = (e: Event): void => {
+      e.stopPropagation();
+      e.preventDefault();
+      cRow.style.display = 'none';
+      const inp = cRow.querySelector('input');
+      if (inp) inp.blur();
+    };
+    xChat.addEventListener('pointerup', hideChat);
+    xChat.addEventListener('click', hideChat);
+    cRow.appendChild(xChat);
+  }
+
+  // Полноэкранная карта (#dMap)
+  const dMap = document.getElementById('dMap');
+  if (dMap) {
+    dMap.style.cssText =
+      'position:fixed;inset:0;width:100vw;height:100vh;max-width:none;right:auto;left:0;top:0;bottom:0;transform:none;margin:0;padding:0;background:#0e2236;z-index:9100;display:none';
+    dMap.innerHTML = `
+      <button id="oxMapClose" style="position:fixed;top:max(12px,env(safe-area-inset-top));right:max(14px,env(safe-area-inset-right));z-index:9110;width:42px;height:42px;border-radius:7px;border:1px solid #ffffff38;background:#101620e6;color:#fff;font-size:22px;font-weight:700;touch-action:manipulation">×</button>
+      <canvas id="mapc" style="width:100%;height:100%;display:block"></canvas>
+    `;
+    const toggleFullMap = (v: boolean): void => {
+      dMap.classList.toggle('open', v);
+      dMap.style.display = v ? 'block' : 'none';
+      if (v) {
+        const cv = document.getElementById('mapc') as HTMLCanvasElement | null;
+        if (cv) {
+          cv.width = window.innerWidth;
+          cv.height = window.innerHeight;
+        }
+      }
+    };
+    document.getElementById('oxMapClose')?.addEventListener('pointerup', (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      toggleFullMap(false);
+    });
+    document.getElementById('bMap')?.addEventListener(
+      'pointerdown',
+      (e) => {
+        e.stopImmediatePropagation();
+        e.preventDefault();
+        toggleFullMap(dMap.style.display !== 'block');
+      },
+      true,
+    );
+  }
+
+  // Кровь при попадании (RED / BLACK / CYAN)
+  const hitColors: Record<string, string> = { red: '#e52525', black: '#1c1f24', cyan: '#19c8e6' };
+  const spawnBloodSplash = (): void => {
+    const mode = localStorage.getItem('oxide_hitcol_v1') || 'red';
+    const col = hitColors[mode] || '#e52525';
+    const splat = document.createElement('div');
+    splat.style.cssText = `position:fixed;left:50%;top:50%;width:54px;height:54px;margin:-27px 0 0 -27px;border-radius:50%;background:radial-gradient(circle, ${col}dd 18%, ${col}66 50%, transparent 74%);pointer-events:none;z-index:16;transform:scale(0.6) rotate(${Math.random() * 360}deg);transition:transform 0.25s ease-out, opacity 0.3s ease-out`;
+    document.body.appendChild(splat);
+    requestAnimationFrame(() => {
+      splat.style.transform = `scale(1.5) rotate(${Math.random() * 360}deg)`;
+      splat.style.opacity = '0';
+    });
+    setTimeout(() => splat.remove(), 320);
+  };
+
+  const hitm = document.getElementById('hitm');
+  if (hitm) {
+    let wasHit = false;
+    setInterval(() => {
+      const active = hitm.style.opacity === '1';
+      if (active && !wasHit) spawnBloodSplash();
+      wasHit = active;
+    }, 40);
+  }
+
+  // ───────────── OXIDE UI: ФИНАЛЬНЫЙ МОДУЛЬ (ЧАСТЬ 2) ─────────────
+  const dSet = document.getElementById('dSet');
+  const openFullSet = (open: boolean): void => {
+    if (!dSet) return;
+    dSet.classList.toggle('open', open);
+    dSet.style.display = open ? 'flex' : 'none';
+  };
+
+  if (dSet) {
+    dSet.classList.add('ox-full');
+    dSet.style.right = 'auto';
+
+    dSet.innerHTML = `
+      <button id="oxSetClose" class="ox-close">×</button>
+      <div class="ox-nav">
+        <div>
+          <div class="ox-title">НАСТРОЙКИ</div>
+          <div class="ox-tabs">
+            <button class="ox-tab active" data-oxtab="sens">ЧУВСТВИТЕЛЬНОСТЬ</button>
+            <button class="ox-tab" data-oxtab="gfx">ГРАФИКА</button>
+            <button class="ox-tab" data-oxtab="hud">УПРАВЛЕНИЕ</button>
+            <button class="ox-tab" data-oxtab="sys">СИСТЕМА / АДМИН</button>
+          </div>
+        </div>
+        <div class="ox-ver">RELIZOXIDE v1.0</div>
+      </div>
+      <div class="ox-body">
+        <div id="oxPane-sens">
+          <div class="ox-sec">ЧУВСТВИТЕЛЬНОСТЬ КАМЕРЫ</div>
+          <div class="ox-row">
+            <span class="ox-row-lbl">ОБЩАЯ ЧУВСТВИТЕЛЬНОСТЬ</span>
+            <div class="ox-slider-wrap">
+              <span class="ox-row-val" id="val-all">100%</span>
+              <input class="ox-slider" type="range" min="20" max="250" step="5" value="100" data-skey="all">
+            </div>
+          </div>
+          <div class="ox-row">
+            <span class="ox-row-lbl">ОТ БЕДРА</span>
+            <div class="ox-slider-wrap">
+              <span class="ox-row-val" id="val-hip">100%</span>
+              <input class="ox-slider" type="range" min="20" max="250" step="5" value="100" data-skey="hip">
+            </div>
+          </div>
+          <div class="ox-row">
+            <span class="ox-row-lbl">В ПРИЦЕЛЕ (ADS)</span>
+            <div class="ox-slider-wrap">
+              <span class="ox-row-val" id="val-ads">60%</span>
+              <input class="ox-slider" type="range" min="15" max="200" step="5" value="60" data-skey="ads">
+            </div>
+          </div>
+        </div>
+
+        <div id="oxPane-gfx" style="display:none">
+          <div class="ox-sec">КАЧЕСТВО И ПРОРИСОВКА</div>
+          <div class="ox-row">
+            <span class="ox-row-lbl">КАЧЕСТВО ГРАФИКИ</span>
+            <div class="ox-seg" id="oxPrSeg">
+              <button data-pr="1">НИЗКОЕ</button>
+              <button data-pr="1.5" class="active">СРЕДНЕЕ</button>
+              <button data-pr="2">ВЫСОКОЕ</button>
+            </div>
+          </div>
+          <div class="ox-row">
+            <span class="ox-row-lbl">УГОЛ ОБЗОРА (FOV)</span>
+            <div class="ox-slider-wrap">
+              <span class="ox-row-val" id="val-fov">72</span>
+              <input class="ox-slider" id="oxFovSlider" type="range" min="60" max="95" step="1" value="72">
+            </div>
+          </div>
+          <div class="ox-sec">ЦВЕТ КРОВИ ПРИ ПОПАДАНИИ</div>
+          <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:6px" id="oxBloodCards">
+            <button data-hcol="red" style="padding:10px;border-radius:6px;border:2px solid #fff;background:#1c222b;color:#fff;font-weight:700;font-size:11px;display:flex;flex-direction:column;align-items:center;gap:6px">
+              <span style="width:36px;height:36px;border-radius:50%;background:radial-gradient(circle,#ff2e2e,#7a0c0c)"></span>
+              <span>КРАСНЫЙ</span>
+            </button>
+            <button data-hcol="black" style="padding:10px;border-radius:6px;border:2px solid #ffffff22;background:#1c222b;color:#fff;font-weight:700;font-size:11px;display:flex;flex-direction:column;align-items:center;gap:6px">
+              <span style="width:36px;height:36px;border-radius:50%;background:radial-gradient(circle,#383c42,#090a0c)"></span>
+              <span>ЧЁРНЫЙ</span>
+            </button>
+            <button data-hcol="cyan" style="padding:10px;border-radius:6px;border:2px solid #ffffff22;background:#1c222b;color:#fff;font-weight:700;font-size:11px;display:flex;flex-direction:column;align-items:center;gap:6px">
+              <span style="width:36px;height:36px;border-radius:50%;background:radial-gradient(circle,#24e5ff,#0a5b6e)"></span>
+              <span>ГОЛУБОЙ</span>
+            </button>
+          </div>
+        </div>
+
+        <div id="oxPane-hud" style="display:none">
+          <div class="ox-sec">РАСПОЛОЖЕНИЕ КНОПОК</div>
+          <div class="ox-row">
+            <span class="ox-row-lbl">НАСТРОИТЬ КНОПКИ ПАЛЬЦЕМ НА ЭКРАНЕ</span>
+            <div class="ox-seg"><button id="oxOpenHudEditor" style="background:#568438;color:#fff;padding:8px 14px">ОТКРЫТЬ РЕДАКТОР</button></div>
+          </div>
+        </div>
+
+        <div id="oxPane-sys" style="display:none">
+          <div class="ox-sec">ДЕЙСТВИЯ ПЕРСОНАЖА</div>
+          <div class="ox-row">
+            <span class="ox-row-lbl">ПЕРЕРОДИТЬСЯ (СУИЦИД)</span>
+            <div class="ox-seg"><button id="oxSysSuicide" style="background:#9e3c2b;color:#fff">УМЕРЕТЬ</button></div>
+          </div>
+          <div class="ox-row">
+            <span class="ox-row-lbl">СБРОСИТЬ СОХРАНЕНИЕ МИРА</span>
+            <div class="ox-seg"><button id="oxSysWipe" style="background:#611;color:#fff">СБРОСИТЬ ВСЁ</button></div>
+          </div>
+          <div class="ox-sec">АДМИН-КОМАНДЫ</div>
+          <div class="ox-row">
+            <input id="oxAdmCmdInp" placeholder="/admin admin1 или /fly" style="flex:1;padding:8px;border-radius:5px;border:1px solid #fff3;background:#141b26;color:#fff;font-size:14px;-webkit-user-select:text;user-select:text">
+            <div class="ox-seg"><button id="oxAdmCmdRun" style="background:#c84b2a;color:#fff">ВЫПОЛНИТЬ</button></div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const syncGameSettingsUI = (): void => {
+      const s = { all: 1, hip: 1, ads: 0.6, ...JSON.parse(localStorage.getItem('oxide_sens_v1') || '{}') };
+      (['all', 'hip', 'ads'] as const).forEach((k) => {
+        const pct = Math.round(s[k] * 100);
+        const inp = dSet.querySelector<HTMLInputElement>(`input[data-skey="${k}"]`);
+        const lbl = document.getElementById(`val-${k}`);
+        if (inp) inp.value = String(pct);
+        if (lbl) lbl.textContent = `${pct}%`;
+      });
+      const curPr = localStorage.getItem('oxide_pr_v1') || '1.5';
+      document.querySelectorAll<HTMLButtonElement>('#oxPrSeg button').forEach((b) => b.classList.toggle('active', b.dataset.pr === curPr));
+      const curFov = localStorage.getItem('oxide_fov_v1') || '72';
+      const fovInp = document.getElementById('oxFovSlider') as HTMLInputElement | null;
+      const fovLbl = document.getElementById('val-fov');
+      if (fovInp) fovInp.value = curFov;
+      if (fovLbl) fovLbl.textContent = curFov;
+      const curCol = localStorage.getItem('oxide_hitcol_v1') || 'red';
+      document.querySelectorAll<HTMLButtonElement>('#oxBloodCards button').forEach((b) => {
+        b.style.borderColor = b.dataset.hcol === curCol ? '#fff' : '#ffffff22';
+      });
+    };
+    syncGameSettingsUI();
+
+    // ───────────── OXIDE UI: ФИНАЛЬНЫЙ МОДУЛЬ (ЧАСТЬ 3) ─────────────
+    dSet.querySelectorAll<HTMLButtonElement>('.ox-tab').forEach((tab) => {
+      tab.addEventListener('click', () => {
+        dSet.querySelectorAll('.ox-tab').forEach((t) => t.classList.remove('active'));
+        tab.classList.add('active');
+        const key = tab.dataset.oxtab;
+        ['sens', 'gfx', 'hud', 'sys'].forEach((p) => {
+          const el = document.getElementById(`oxPane-${p}`);
+          if (el) el.style.display = p === key ? 'block' : 'none';
+        });
+      });
+    });
+
+    dSet.querySelectorAll<HTMLInputElement>('input[data-skey]').forEach((inp) => {
+      inp.addEventListener('input', () => {
+        const k = inp.dataset.skey as 'all' | 'hip' | 'ads';
+        const pct = Number(inp.value);
+        const s = { all: 1, hip: 1, ads: 0.6, ...JSON.parse(localStorage.getItem('oxide_sens_v1') || '{}') };
+        s[k] = +(pct / 100).toFixed(2);
+        localStorage.setItem('oxide_sens_v1', JSON.stringify(s));
+        const lbl = document.getElementById(`val-${k}`);
+        if (lbl) lbl.textContent = `${pct}%`;
+      });
+    });
+
+    document.getElementById('oxPrSeg')?.addEventListener('click', (e) => {
+      const b = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('button[data-pr]');
+      if (!b) return;
+      localStorage.setItem('oxide_pr_v1', b.dataset.pr || '1.5');
+      syncGameSettingsUI();
+      window.dispatchEvent(new Event('resize'));
+    });
+
+    document.getElementById('oxFovSlider')?.addEventListener('input', (e) => {
+      const v = (e.target as HTMLInputElement).value;
+      localStorage.setItem('oxide_fov_v1', v);
+      const lbl = document.getElementById('val-fov');
+      if (lbl) lbl.textContent = v;
+    });
+
+    document.getElementById('oxBloodCards')?.addEventListener('click', (e) => {
+      const b = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('button[data-hcol]');
+      if (!b) return;
+      localStorage.setItem('oxide_hitcol_v1', b.dataset.hcol || 'red');
+      syncGameSettingsUI();
+    });
+
+    document.getElementById('oxAdmCmdRun')?.addEventListener('click', () => {
+      const cmdInp = document.getElementById('oxAdmCmdInp') as HTMLInputElement | null;
+      const chatInp = document.getElementById('chatIn') as HTMLInputElement | null;
+      const chatSend = document.getElementById('chatSend');
+      if (cmdInp && chatInp && chatSend && cmdInp.value.trim()) {
+        chatInp.value = cmdInp.value.trim();
+        cmdInp.value = '';
+        chatSend.click();
+      }
+    });
+
+    document.getElementById('oxSysWipe')?.addEventListener('click', () => {
+      localStorage.removeItem('oxide_save_v1');
+      location.reload();
+    });
+
+    document.getElementById('oxSysSuicide')?.addEventListener('click', () => {
+      openFullSet(false);
+      const dead = document.getElementById('dead');
+      if (dead) dead.style.display = 'flex';
+    });
+
+    document.getElementById('oxSetClose')?.addEventListener('pointerup', (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      openFullSet(false);
+    });
+
+    document.getElementById('bSet')?.addEventListener(
+      'pointerdown',
+      (e) => {
+        e.stopImmediatePropagation();
+        e.preventDefault();
+        const opening = !dSet.classList.contains('open');
+        if (opening) syncGameSettingsUI();
+        openFullSet(opening);
+      },
+      true,
+    );
+
+    // Визуальный редактор кнопок поверх экрана (ОТМЕНА / СБРОС / СОХРАНИТЬ)
+    const hudOverlay = document.createElement('div');
+    hudOverlay.id = 'oxHudEditor';
+    hudOverlay.style.cssText =
+      'position:fixed;inset:0;z-index:9600;background:rgba(10,16,24,.45);display:none;pointer-events:auto;touch-action:none';
+    hudOverlay.innerHTML = `
+      <div style="position:fixed;top:max(14px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);background:#141a24e6;border:1px solid #ffffff33;border-radius:8px;padding:8px 14px;font-size:12px;font-weight:700;color:#fff;text-align:center">
+        Перетаскивайте кнопки пальцем · Нажмите на кнопку для выбора размера
+        <div id="oxHudSizeBar" style="display:flex;gap:8px;justify-content:center;margin-top:6px">
+          <button data-sz="-0.1" style="padding:4px 12px;border-radius:5px;background:#263040;color:#fff;border:1px solid #fff3">Меньше −</button>
+          <button data-sz="0.1" style="padding:4px 12px;border-radius:5px;background:#263040;color:#fff;border:1px solid #fff3">Больше +</button>
+        </div>
+      </div>
+      <div style="position:fixed;bottom:max(16px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);display:flex;gap:10px;padding:8px;background:#10151ee6;border:2px dashed #e53935;border-radius:10px">
+        <button id="hudEdCancel" style="min-width:96px;padding:11px 14px;border:none;border-radius:6px;background:#e5483b;color:#fff;font-weight:800;font-size:13px">ОТМЕНА</button>
+        <button id="hudEdDefault" style="min-width:96px;padding:11px 14px;border:none;border-radius:6px;background:#699eb8;color:#fff;font-weight:800;font-size:13px">СБРОС</button>
+        <button id="hudEdSave" style="min-width:96px;padding:11px 14px;border:none;border-radius:6px;background:#68b832;color:#fff;font-weight:800;font-size:13px">СОХРАНИТЬ</button>
+      </div>
+    `;
+    document.body.appendChild(hudOverlay);
+
+    // ───────────── OXIDE UI: ФИНАЛЬНЫЙ МОДУЛЬ (ЧАСТЬ 4) ─────────────
+    const editableIds = ['bAttack', 'bUse', 'bJump', 'bSprint', 'bAds', 'hotbar', 'menu'];
+    let draftAdj: Record<string, { x: number; y: number; s: number }> = JSON.parse(localStorage.getItem('oxide_hud_v1') || '{}');
+    let selectedBtnId = 'bAttack';
+
+    const applyDraft = (map: Record<string, { x: number; y: number; s: number }>): void => {
+      for (const id of editableIds) {
+        const el = document.getElementById(id);
+        if (!el) continue;
+        const a = map[id];
+        if (id === 'hotbar') {
+          el.style.transform = a ? `translate(calc(-50% + ${a.x}px), ${a.y}px) scale(${a.s})` : 'translateX(-50%)';
+        } else {
+          el.style.transform = a ? `translate(${a.x}px, ${a.y}px) scale(${a.s})` : '';
+        }
+      }
+    };
+    applyDraft(draftAdj);
+
+    const setEditing = (on: boolean): void => {
+      hudOverlay.style.display = on ? 'block' : 'none';
+      openFullSet(!on);
+      for (const id of editableIds) {
+        const el = document.getElementById(id);
+        if (!el) continue;
+        el.style.zIndex = on ? '9650' : '';
+        el.style.outline = on ? (id === selectedBtnId ? '2px solid #ffd23a' : '2px dashed #ffffff88') : '';
+      }
+    };
+
+    let dragId = '';
+    let dragStartX = 0;
+    let dragStartY = 0;
+    let baseX = 0;
+    let baseY = 0;
+
+    for (const id of editableIds) {
+      const el = document.getElementById(id);
+      if (!el) continue;
+      el.addEventListener(
+        'pointerdown',
+        (e) => {
+          if (hudOverlay.style.display !== 'block') return;
+          e.stopImmediatePropagation();
+          e.preventDefault();
+          selectedBtnId = id;
+          dragId = id;
+          dragStartX = e.clientX;
+          dragStartY = e.clientY;
+          const cur = draftAdj[id] ?? { x: 0, y: 0, s: 1 };
+          baseX = cur.x;
+          baseY = cur.y;
+          for (const oid of editableIds) {
+            const oel = document.getElementById(oid);
+            if (oel) oel.style.outline = oid === selectedBtnId ? '2px solid #ffd23a' : '2px dashed #ffffff88';
+          }
+        },
+        true,
+      );
+    }
+
+    window.addEventListener('pointermove', (e) => {
+      if (!dragId || hudOverlay.style.display !== 'block') return;
+      const cur = draftAdj[dragId] ?? { x: 0, y: 0, s: 1 };
+      cur.x = Math.round(baseX + (e.clientX - dragStartX));
+      cur.y = Math.round(baseY + (e.clientY - dragStartY));
+      draftAdj[dragId] = cur;
+      applyDraft(draftAdj);
+    });
+    window.addEventListener('pointerup', () => {
+      dragId = '';
+    });
+
+    document.getElementById('oxHudSizeBar')?.addEventListener('click', (e) => {
+      const b = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('button[data-sz]');
+      if (!b) return;
+      const cur = draftAdj[selectedBtnId] ?? { x: 0, y: 0, s: 1 };
+      cur.s = Math.min(1.6, Math.max(0.6, +(cur.s + Number(b.dataset.sz)).toFixed(2)));
+      draftAdj[selectedBtnId] = cur;
+      applyDraft(draftAdj);
+    });
+
+    document.getElementById('oxOpenHudEditor')?.addEventListener('click', () => {
+      draftAdj = JSON.parse(localStorage.getItem('oxide_hud_v1') || '{}');
+      setEditing(true);
+    });
+    document.getElementById('hudEdCancel')?.addEventListener('click', () => {
+      applyDraft(JSON.parse(localStorage.getItem('oxide_hud_v1') || '{}'));
+      setEditing(false);
+    });
+    document.getElementById('hudEdDefault')?.addEventListener('click', () => {
+      draftAdj = {};
+      applyDraft(draftAdj);
+    });
+    document.getElementById('hudEdSave')?.addEventListener('click', () => {
+      localStorage.setItem('oxide_hud_v1', JSON.stringify(draftAdj));
+      setEditing(false);
+    });
+  }
+
+  // Подпись «Пляж» в окне смерти
+  const listEl = document.getElementById('oxSpawnList');
+  if (listEl) {
+    const fixLabels = (): void => {
+      const firstBtn = listEl.querySelector<HTMLButtonElement>('button[data-sidx="-1"]');
+      if (firstBtn && !firstBtn.textContent?.includes('Пляж')) {
+        firstBtn.innerHTML = '<span>↻</span><span>Пляж (случайная точка)</span>';
+      }
+    };
+    new MutationObserver(fixLabels).observe(listEl, { childList: true });
+    fixLabels();
+  }
+})();
+
