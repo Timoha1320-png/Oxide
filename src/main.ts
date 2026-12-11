@@ -2760,11 +2760,7 @@ const renderDead = (): void => {
   box.innerHTML = '';
   const beach = document.createElement('button');
   beach.textContent = 'Пляж';
-    beach.addEventListener('pointerdown', (e) => {
-    e.stopImmediatePropagation();
-    e.preventDefault();
-    doSpawn(null);
-  });
+      beach.onclick = () => doSpawn(null);
   box.appendChild(beach);
   const now = performance.now();
   sleepBags.forEach((b, i) => {
@@ -2772,12 +2768,9 @@ const renderDead = (): void => {
     const left = Math.max(0, Math.ceil((b.cdUntil - now) / 1000));
     btn.textContent = left > 0 ? `Спалка ${i + 1} (${left}с)` : `Спалка ${i + 1}`;
     btn.disabled = left > 0;
-        btn.addEventListener('pointerdown', (e) => {
-      e.stopImmediatePropagation();
-      e.preventDefault();
-      if (performance.now() < b.cdUntil) return;
-      doSpawn(b);
-    });
+          btn.onclick = () => {
+      if (performance.now() >= b.cdUntil) doSpawn(b);
+    };  
     box.appendChild(btn);
   });
 };
