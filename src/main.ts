@@ -2797,7 +2797,7 @@ const watchDeath = (now: number): void => {
     renderDead();
   }
 };
-requestAnimationFrame(watchDeath);
+// requestAnimationFrame(watchDeath);
 const bSuicide = document.createElement('button');
 bSuicide.textContent = 'Переродиться';
 bSuicide.style.cssText = 'margin-top:8px;width:100%;touch-action:manipulation';
@@ -3254,6 +3254,7 @@ const doSpawn = (bag: BagPoint | null): void => {
   if (bag) respawn(bag.x, bag.z);
   else respawn();
   deadBox.style.display = 'none';
+    renderDead();
 };
 deadBox.onpointerup = null;
 window.addEventListener('error', (e) => toast(`ERR:${e.lineno}:${e.message}`));
