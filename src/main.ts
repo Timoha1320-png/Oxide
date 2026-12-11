@@ -2973,3 +2973,34 @@ function frame(now: number): void {
 applyGfx();
 refreshGfxUi();
 requestAnimationFrame(frame);
+// ───────────── КРЕСТИКИ × НА ВСЕХ ОКНАХ И ПОВТОРНОЕ ЗАКРЫТИЕ ─────────────
+(() => {
+  const addCloseX = (box: HTMLElement | null, onClose: () => void): void => {
+    if (!box || box.querySelector('.close-x')) return;
+    const x = document.createElement('button');
+    x.className = 'close-x';
+    x.textContent = '×';
+    x.style.cssText =
+      'position:sticky;top:0;float:right;z-index:5;min-width:38px;min-height:38px;padding:4px 10px;font-size:22px;line-height:1;border-radius:9px;background:#232a36;border:1px solid #ffffff33;color:#fff;touch-action:manipulation';
+    const close = (e: Event): void => {
+      e.stopPropagation();
+      e.preventDefault();
+      onClose();
+    };
+    x.addEventListener('pointerup', close);
+    x.addEventListener('click', close);
+    box.prepend(x);
+  };
+
+  addCloseX(document.getElementById('dBag'), () => {
+    setBag(false);
+    showDrawer('dBag', false, 'left');
+  });
+  addCloseX(document.getElementById('dMap'), () => {
+    setMap(false);
+    showDrawer('dMap', false, 'right');
+  });
+  addCloseX(document.getElementById('dSet'), () => openSet(false));
+  addCloseX(document.getElementById('panel'), () => closePanel());
+  addCloseX(document.getElementById('chatrow'), () => setChat(false));
+})();
