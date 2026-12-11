@@ -7,7 +7,7 @@
     <title>RELIZOXIDE</title>
   </head>
   <body style="margin:0;overflow:hidden;background:#000">
-    <div id="boot" style="position:fixed;inset:0;z-index:9999;background:radial-gradient(circle at 50% 45%,#0b101866,#05070bd9);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:12px;box-sizing:border-box;font-family:system-ui,-apple-system,sans-serif;color:#fff">
+    <div id="boot" style="position:fixed;inset:0;z-index:9999;background:radial-gradient(circle at 50% 45%,#0b101866,#05070bd9);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:12px;box-sizing:border-box;font-family:system-ui,-apple-system,sans-serif;color:#fff;pointer-events:auto">
       <canvas id="lobbyBg" style="position:fixed;inset:0;width:100%;height:100%;z-index:-1;pointer-events:none"></canvas>
       <div id="profCard" style="display:none;position:fixed;top:max(10px,env(safe-area-inset-top));left:12px;right:12px;justify-content:space-between;align-items:center;gap:8px">
         <div style="display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:10px;background:#0b1018d9;border:1px solid #ffffff26">
@@ -26,13 +26,8 @@
         <div id="bootBar" style="width:0%;height:100%;background:#c84b2a"></div>
       </div>
 
-      <div id="srvPick" style="display:none;width:min(94vw,520px);max-height:68vh;gap:10px;align-items:stretch">
-        <div id="srvTabs" style="width:136px;flex-shrink:0;display:flex;flex-direction:column;gap:6px"></div>
-        <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:8px;overflow-y:auto">
-          <div id="srvList" style="display:flex;flex-direction:column;gap:8px"></div>
-          <input id="wsInp" placeholder="wss://адрес-сервера" style="padding:9px;border-radius:8px;border:1px solid #ffffff26;background:#0f131ae6;color:#fff;font-size:16px;touch-action:manipulation;-webkit-user-select:text;user-select:text">
-          <button id="wsGo" style="padding:9px;border-radius:9px;border:1px solid #ffffff26;background:#222a38e6;color:#fff;font-size:13px;font-weight:600;touch-action:manipulation">Войти по wss://</button>
-        </div>
+      <div id="srvPick" style="display:none;flex-direction:column;gap:8px;width:min(88vw,340px);max-height:68vh;overflow-y:auto">
+        <div id="srvList" style="display:flex;flex-direction:column;gap:8px"></div>
       </div>
 
       <div id="lobbySetBox" style="display:none;width:min(92vw,360px);padding:14px;border-radius:12px;background:#0e131bf2;border:1px solid #ffffff26;flex-direction:column;gap:10px">
@@ -55,12 +50,9 @@
 
     <script>
       (() => {
-        const CATS = [
-          { id: 'pvp', label: 'ПВП сервера', list: [{ id: 'pvp_1', name: 'PVP #1 · Арена', note: 'Стартовый лут и бой' }] },
-          { id: 'build', label: 'Билд сервера', list: [{ id: 'build_1', name: 'BUILD #1 · Стройка', note: 'Ресурсы и тесты домов' }] },
-          { id: 'solo', label: 'Одиночные офлайн', list: [{ id: 'solo_1', name: 'Одиночка · Остров', note: 'Локальный мир' }] },
-          { id: 'online', label: 'Онлайн сервера', list: [{ id: 'online_1', name: 'Онлайн #1 · Друзья', note: 'Ждёт server/index.ts' }] },
-          { id: 'item', label: 'Item сервер', list: [{ id: 'item_1', name: 'ITEM #1 · Тест вещей', note: 'Все предметы' }] },
+        const SOLOS = [
+          { id: 'solo_1', name: 'Одиночка #1 · Остров', note: 'Стандартный мир' },
+          { id: 'solo_2', name: 'Одиночка #2 · Хардкор', note: 'Повышенная сложность' },
         ];
         let uid = localStorage.getItem('oxide_uid_v1');
         if (!uid) {
@@ -80,13 +72,10 @@
         const prog = document.getElementById('bootProg');
         const pick = document.getElementById('srvPick');
         const prof = document.getElementById('profCard');
-        const tabs = document.getElementById('srvTabs');
         const list = document.getElementById('srvList');
         const box = document.getElementById('boot');
-        const inp = document.getElementById('wsInp');
         const toLobby = document.getElementById('toLobby');
         const setBox = document.getElementById('lobbySetBox');
-        if (inp) inp.value = localStorage.getItem('oxide_ws_v1') || '';
 
         const sens = { all: 1, hip: 1, ads: 0.6, ...JSON.parse(localStorage.getItem('oxide_sens_v1') || '{}') };
         const drawLobbySens = () => {
@@ -120,7 +109,6 @@
           if (pick) pick.style.display = 'flex';
         });
 
-        let activeCat = localStorage.getItem('oxide_srv_cat_v1') || 'solo';
         let busy = false;
         let loadTimer = 0;
 
@@ -147,31 +135,25 @@
         };
 
         const draw = () => {
-          if (!tabs || !list) return;
-          tabs.innerHTML = CATS.map(
-            (c) => `<button data-cat="${c.id}" style="text-align:left;padding:9px 10px;border-radius:9px;border:1px solid ${c.id === activeCat ? '#e06d3b' : '#ffffff22'};background:${c.id === activeCat ? '#c84b2a' : '#141922e6'};color:#fff;font-size:12px;font-weight:700;touch-action:manipulation">${c.label}</button>`,
+          if (!list) return;
+          list.innerHTML = SOLOS.map(
+            (s) => `<button data-srv="${s.id}" data-name="${s.name}" style="text-align:left;padding:12px;border-radius:10px;border:1px solid #ffffff26;background:#161b24e6;color:#fff;touch-action:manipulation"><div style="font-size:14px;font-weight:700">${s.name}</div><div style="font-size:11px;color:#9aa6b8;margin-top:2px">${s.note}</div></button>`,
           ).join('');
-          const cur = CATS.find((c) => c.id === activeCat) || CATS[2];
-          list.innerHTML = cur.list
-            .map(
-              (s) => `<button data-srv="${s.id}" data-cat="${cur.id}" data-name="${s.name}" style="text-align:left;padding:11px;border-radius:10px;border:1px solid #ffffff26;background:#161b24e6;color:#fff;touch-action:manipulation"><div style="font-size:14px;font-weight:700">${s.name}</div><div style="font-size:11px;color:#9aa6b8;margin-top:2px">${s.note}</div></button>`,
-            )
-            .join('');
         };
 
-        const enter = (cat, id, name, ws) => {
+        const enter = (id, name) => {
           if (busy) return;
           busy = true;
-          localStorage.setItem('oxide_srv_cat_v1', cat);
           localStorage.setItem('oxide_srv_v1', id);
-          if (ws) localStorage.setItem('oxide_ws_v1', ws);
-          else localStorage.removeItem('oxide_ws_v1');
           if (pick) pick.style.display = 'none';
           if (prof) prof.style.display = 'none';
           if (setBox) setBox.style.display = 'none';
           runLoad(3000, `Вход: ${name}`, () => {
             busy = false;
-            if (box) box.style.display = 'none';
+            if (box) {
+              box.style.display = 'none';
+              box.style.pointerEvents = 'none';
+            }
             if (toLobby) toLobby.style.display = 'block';
           });
         };
@@ -182,25 +164,17 @@
           if (toLobby) toLobby.style.display = 'none';
           if (pick) pick.style.display = 'none';
           if (prof) prof.style.display = 'none';
-          if (box) box.style.display = 'flex';
+          if (box) {
+            box.style.display = 'flex';
+            box.style.pointerEvents = 'auto';
+          }
           runLoad(3000, 'Возврат в лобби', () => { draw(); showLobby(); });
         });
 
-        tabs?.addEventListener('click', (e) => {
-          const b = e.target.closest('button[data-cat]');
-          if (!b) return;
-          activeCat = b.dataset.cat;
-          draw();
-        });
         list?.addEventListener('click', (e) => {
           const b = e.target.closest('button[data-srv]');
           if (!b) return;
-          enter(b.dataset.cat, b.dataset.srv, b.dataset.name, '');
-        });
-        document.getElementById('wsGo')?.addEventListener('click', () => {
-          const ws = (inp?.value || '').trim();
-          if (!ws) return;
-          enter('online', 'custom', ws, ws);
+          enter(b.dataset.srv, b.dataset.name);
         });
 
         draw();
