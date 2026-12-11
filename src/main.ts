@@ -3817,3 +3817,106 @@ window.addEventListener('unhandledrejection', (e) => toast(`REJ:${String(e.reaso
   };
   requestAnimationFrame(watchFullDead);
 })();
+// ───────────── АВТОФИКС: КАМЕРА, РЕНДЕР И ВОЗРОЖДЕНИЕ ─────────────
+(() => {
+  // 1. Снимаем тормозящий ограничитель FPS и перезапускаем рендер
+  fpsCap = 120;
+
+  // 2. Чиним поворот экрана (заменяем zoneR без сломанного synthMove)
+  const oldR = document.getElementById('zoneR');
+  if (oldR) {
+    const newR = oldR.cloneNode(true) as HTMLElement;
+    oldR.replaceWith(newR);
+    let rId = -1;
+    let rx = 0;
+    let ry = 0;
+    let moved = 0;
+    newR.addEventListener('pointerdown', (e) => {
+      if (rId !== -1) return;
+      rId = e.pointerId;
+      try { newR.setPointerCapture(e.pointerId); } catch {}
+      rx = e.clientX;
+      ry = e.clientY;
+      moved = 0;
+    });
+    newR.addEventListener('pointermove', (e) => {
+      if (e.pointerId !== rId) return;
+      const mul = sens.all * (camera.fov < 60 ? sens.ads : sens.hip);
+      const dx = (e.clientX - rx) * mul;
+      const dy = (e.clientY - ry) * mul;
+      rx = e.clientX;
+      ry = e.clientY;
+      moved += Math.abs(dx) + Math.abs(dy);
+      player.yaw -= dx * 0.0045;
+      player.pitch = clamp(player.pitch - dy * 0.0045, -1.5, 1.5);
+    });
+    const endR = (e: PointerEvent): void => {
+      if (e.pointerId !== rId) return;
+      rId = -1;
+      if (e.pointerType === 'mouse' && moved < 4 && e.type === 'pointerup') doAttack();
+    };
+    newR.addEventListener('pointerup', endR);
+    newR.addEventListener('pointercancel', endR);
+  }
+
+  // 3. Чиним выбор спалки и кнопку «ВОЗРОДИТЬСЯ»
+  let pickedIdx = -1;
+  const listEl = document.getElementById('oxSpawnList');
+  const respBtn = document.getElementById('oxRespawnBtn');
+
+  if (listEl) {
+    const cleanList = listEl.cloneNode(true) as HTMLElement;
+    listEl.replaceWith(cleanList);
+    const pick = (e: Event): void => {
+      const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('button[data-sidx]');
+      if (!btn || btn.disabled) return;
+      e.stopPropagation();
+      pickedIdx = Number(btn.dataset.sidx);
+      cleanList.querySelectorAll<HTMLButtonElement>('button[data-sidx]').forEach((b) => {
+        const active = Number(b.dataset.sidx) === pickedIdx;
+        b.style.borderColor = active ? '#7cb342' : '#ffffff22';
+        b.style.background = active ? '#2a3326' : '#232830';
+      });
+    };
+    cleanList.addEventListener('click', pick);
+    cleanList.addEventListener('pointerup', pick);
+  }
+
+  if (respBtn) {
+    const cleanResp = respBtn.cloneNode(true) as HTMLElement;
+    respBtn.replaceWith(cleanResp);
+    const doResp = (e: Event): void => {
+      e.stopPropagation();
+      e.preventDefault();
+      unlockAudio();
+      const bag = pickedIdx >= 0 ? (sleepBags[pickedIdx] ?? null) : null;
+      if (bag && performance.now() < bag.cdUntil) {
+        toast('Спалка на перезарядке');
+        return;
+      }
+      if (bag) {
+        const cd = performance.now() + 30000;
+        for (const o of sleepBags) {
+          if (Math.hypot(o.x - bag.x, o.z - bag.z) <= 60) o.cdUntil = cd;
+        }
+      }
+      respawnBusyUntil = performance.now() + 3000;
+      const oldDead = document.getElementById('dead');
+      if (oldDead) oldDead.style.display = 'none';
+      deadBox.style.display = 'none';
+
+      if (bag) respawn(bag.x, bag.z);
+      else respawn();
+
+      camera.position.set(player.pos.x, player.pos.y + EYE, player.pos.z);
+      updateChunks();
+      streamStatics();
+      saveSolo();
+
+      pickedIdx = -1;
+      toast(bag ? 'Возрождение на спалке' : 'Возрождение на пляже');
+    };
+    cleanResp.addEventListener('click', doResp);
+    cleanResp.addEventListener('pointerup', doResp);
+  }
+})();
