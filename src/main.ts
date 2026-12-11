@@ -3265,3 +3265,88 @@ deadBox.addEventListener('pointerup', (e) => {
 });
 window.addEventListener('error', (e) => toast(`ERR:${e.lineno}:${e.message}`));
 window.addEventListener('unhandledrejection', (e) => toast(`REJ:${String(e.reason)}`));
+(() => {
+  const cDeep = new THREE.Color(0x0b4870);     // глубокая вода
+  const cShallow = new THREE.Color(0x22b5b5);  // бирюзовое мелководье у берега
+  const cSand = new THREE.Color(0xe6cf95);     // мокрый/сухой песок пляжа
+  const cGrass1 = new THREE.Color(0x3f7d2c);   // сочная трава у берега
+  const cGrass2 = new THREE.Color(0x28541c);   // густая тёмная зелень в глубине
+  const cRock = new THREE.Color(0x6e7378);     // скалы и вершины
+
+  // Делаем мелкую траву (InstancedMesh) насыщеннее
+  scene.traverse((o) => {
+    if (o instanceof THREE.InstancedMesh && o.material instanceof THREE.MeshLambertMaterial) {
+      if (o.material.color.g > o.material.color.r) {
+        o.material.color.setHex(0x3b8026);
+      }
+    }
+  });
+
+  const paintChunk = (m: THREE.Mesh): void => {
+    if (m.userData.painted) return;
+    const pos = m.geometry.attributes.position;
+    if (!pos || pos.count < 100) return;
+
+    m.updateMatrixWorld(true);
+    const cols = new Float32Array(pos.count * 3);
+    const v = new THREE.Vector3();
+    const tmp = new THREE.Color();
+
+    for (let i = 0; i < pos.count; i++) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld);
+      const y = v.y;
+      // Лёгкий шум по координатам, чтобы размыть прямую линию стыка песка и травы
+      const n = Math.sin(v.x * 0.18) * Math.cos(v.z * 0.18) * 0.55 + Math.sin((v.x + v.z) * 0.07) * 0.35;
+      const h = y + n;
+
+      if (y < 0.25) {
+        // Вода: переход от глубокого синего к бирюзовому у самого берега
+        const t = THREE.MathUtils.clamp((y + 4.5) / 4.75, 0, 1);
+        tmp.copy(cDeep).lerp(cShallow, t * t);
+      } else if (h < 2.1) {
+        // Пляж и плавный переход в траву
+        const t = THREE.MathUtils.clamp((h - 1.1) / 1.0, 0, 1);
+        tmp.copy(cSand).lerp(cGrass1, t * t * (3 - 2 * t));
+      } else if (h < 14) {
+        // Разные оттенки травы на холмах
+        const t = THREE.MathUtils.clamp((h - 2.1) / 11.9, 0, 1);
+        tmp.copy(cGrass1).lerp(cGrass2, t);
+      } else {
+        // Каменистые верхушки
+        const t = THREE.MathUtils.clamp((h - 14) / 6, 0, 1);
+        tmp.copy(cGrass2).lerp(cRock, t);
+      }
+
+      cols[i * 3] = tmp.r;
+      cols[i * 3 + 1] = tmp.g;
+      cols[i * 3 + 2] = tmp.b;
+    }
+
+    m.geometry.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+    if (Array.isArray(m.material)) {
+      m.material.forEach((mat) => { mat.vertexColors = true; mat.needsUpdate = true; });
+    } else if (m.material) {
+      if ('color' in m.material) (m.material as THREE.MeshLambertMaterial).color.setHex(0xffffff);
+      m.material.vertexColors = true;
+      m.material.needsUpdate = true;
+    }
+    m.userData.painted = true;
+  };
+
+  let lastPaint = 0;
+  const tickPaint = (now: number): void => {
+    requestAnimationFrame(tickPaint);
+    if (now - lastPaint < 1200) return;
+    lastPaint = now;
+    scene.traverse((o) => {
+      if (!(o instanceof THREE.Mesh) || o.userData.painted) return;
+      // Цепляем только широкие меши земли/воды (не деревья, ящики и постройки)
+      if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+      const bb = o.geometry.boundingBox;
+      if (bb && bb.max.x - bb.min.x > 16 && bb.max.z - bb.min.z > 16) {
+        paintChunk(o);
+      }
+    });
+  };
+  requestAnimationFrame(tickPaint);
+})();
