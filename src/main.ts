@@ -3493,3 +3493,327 @@ window.addEventListener('unhandledrejection', (e) => toast(`REJ:${String(e.reaso
   };
   requestAnimationFrame(tickEnv);
 })();
+(() => {
+  // 1. Отслеживаем урон, убийцу, дистанцию и время жизни
+  let aliveSince = performance.now();
+  let lastTrackHp = player.hp;
+  let deathInfo = { killer: 'Неизвестно', weapon: '—', dist: 0 };
+
+  const trackCombat = (): void => {
+    requestAnimationFrame(trackCombat);
+    if (player.alive && player.hp < lastTrackHp) {
+      let bestBot: BotEntity | null = null;
+      let bestBotD = 140;
+      for (const b of world.bots) {
+        if (!b.alive) continue;
+        const d = Math.hypot(b.pos.x - player.pos.x, b.pos.z - player.pos.z);
+        if (d < bestBotD) {
+          bestBotD = d;
+          bestBot = b;
+        }
+      }
+      let bestBoarD = 5;
+      for (const br of world.boars) {
+        if (!br.alive) continue;
+        const d = Math.hypot(br.pos.x - player.pos.x, br.pos.z - player.pos.z);
+        if (d < bestBoarD) bestBoarD = d;
+      }
+      if (bestBoarD < 5 && bestBoarD < bestBotD) {
+        deathInfo = { killer: 'Дикий кабан', weapon: 'Клыки', dist: bestBoarD };
+      } else if (bestBot) {
+        const wid = bestBot.inventory.hotbar[0]?.id;
+        deathInfo = {
+          killer: bestBot.name,
+          weapon: wid ? nameRu(wid) : 'Кулаки',
+          dist: bestBotD,
+        };
+      } else if (player.pos.y <= WATER_LEVEL + 0.1) {
+        deathInfo = { killer: 'Утопление', weapon: 'Вода', dist: 0 };
+      } else {
+        deathInfo = { killer: 'Падение / Остров', weapon: '—', dist: 0 };
+      }
+    }
+    lastTrackHp = player.hp;
+  };
+  requestAnimationFrame(trackCombat);
+
+  // 2. Рендер карты с неровностями (hillshading по перепаду высот)
+  const reliefBase = document.createElement('canvas');
+  reliefBase.width = 512;
+  reliefBase.height = 512;
+  (() => {
+    const c = reliefBase.getContext('2d')!;
+    const img = c.createImageData(512, 512);
+    const step = WORLD.SIZE / 512;
+    for (let j = 0; j < 512; j++) {
+      for (let i = 0; i < 512; i++) {
+        const x = (i / 512) * WORLD.SIZE - MAP_HALF;
+        const z = (j / 512) * WORLD.SIZE - MAP_HALF;
+        const h = getHeight(x, z);
+        const hx = getHeight(x + step, z);
+        const hz = getHeight(x, z + step);
+        const shade = clamp(1 + ((h - hx) * 0.65 + (h - hz) * 0.65) * 0.22, 0.52, 1.48);
+
+        let r = 28, g = 88, b = 152;
+        if (h <= WATER_LEVEL) {
+          const depth = clamp(-h / 22, 0, 1);
+          r = 46 - depth * 22;
+          g = 135 - depth * 52;
+          b = 185 - depth * 40;
+        } else if (h < BEACH_MAX) {
+          r = 226 * shade;
+          g = 211 * shade;
+          b = 152 * shade;
+        } else if (h > 22) {
+          const snow = clamp((h - 22) / 14, 0, 1);
+          r = (110 + snow * 125) * shade;
+          g = (115 + snow * 122) * shade;
+          b = (120 + snow * 125) * shade;
+        } else {
+          const k = clamp(h / 22, 0, 1);
+          r = (66 + k * 42) * shade;
+          g = (124 - k * 24) * shade;
+          b = (54 + k * 28) * shade;
+        }
+        const o = (j * 512 + i) * 4;
+        img.data[o] = clamp(r, 0, 255);
+        img.data[o + 1] = clamp(g, 0, 255);
+        img.data[o + 2] = clamp(b, 0, 255);
+        img.data[o + 3] = 255;
+      }
+    }
+    c.putImageData(img, 0, 0);
+  })();
+
+  // 3. Полноэкранная разметка окна смерти в стиле Oxide
+  let selectedBagIdx = -1;
+  deadBox.style.cssText =
+    'position:fixed;inset:0;z-index:9500;background:#111419;display:none;flex-direction:row;align-items:stretch;justify-content:stretch;padding:0;gap:0;font-family:system-ui,-apple-system,sans-serif;color:#fff;pointer-events:auto;touch-action:manipulation';
+
+  deadBox.innerHTML = `
+    <div style="position:relative;flex:1;min-width:0;height:100%;background:#0e2236;overflow:hidden">
+      <canvas id="oxDeadMap" style="width:100%;height:100%;display:block"></canvas>
+    </div>
+    <div style="width:min(38vw,310px);min-width:230px;height:100%;background:#181c22;border-left:1px solid #ffffff1f;display:flex;flex-direction:column;justify-content:space-between;padding:12px 14px;box-sizing:border-box;overflow-y:auto">
+      <div>
+        <div style="text-align:center;font-size:20px;font-weight:800;letter-spacing:.08em;margin-bottom:10px">ВЫ ПОГИБЛИ</div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px">
+          <div>
+            <div style="font-size:10px;color:#8e98a8;margin-bottom:3px">КТО УБИЛ</div>
+            <div id="oxKiller" style="background:#232830;padding:6px 8px;border-radius:5px;font-size:12px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">—</div>
+          </div>
+          <div>
+            <div style="font-size:10px;color:#8e98a8;margin-bottom:3px">ОРУЖИЕ</div>
+            <div id="oxWeapon" style="background:#232830;padding:6px 8px;border-radius:5px;font-size:12px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">—</div>
+          </div>
+          <div>
+            <div style="font-size:10px;color:#8e98a8;margin-bottom:3px">ДИСТАНЦИЯ</div>
+            <div id="oxDist" style="background:#9e3c2b;padding:6px 8px;border-radius:5px;font-size:12px;font-weight:800;text-align:center">0.0м</div>
+          </div>
+          <div>
+            <div style="font-size:10px;color:#8e98a8;margin-bottom:3px">ПРОЖИТО</div>
+            <div id="oxAlive" style="background:#4b7832;padding:6px 8px;border-radius:5px;font-size:12px;font-weight:800;text-align:center">0м 0с</div>
+          </div>
+        </div>
+        <div style="font-size:13px;font-weight:700;color:#cfd7e3;text-align:center;margin:6px 0">Выберите точку возрождения</div>
+        <div id="oxSpawnList" style="display:flex;flex-direction:column;gap:6px;max-height:34vh;overflow-y:auto"></div>
+      </div>
+      <button id="oxRespawnBtn" style="width:100%;padding:13px;border-radius:6px;border:none;background:#568438;color:#fff;font-size:16px;font-weight:800;letter-spacing:.06em;margin-top:10px;touch-action:manipulation">ВОЗРОДИТЬСЯ</button>
+    </div>
+  `;
+  const fmtAlive = (ms: number): string => {
+    const s = Math.max(0, Math.floor(ms / 1000));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const sec = s % 60;
+    return h > 0 ? `${h}ч ${m}м ${sec}с` : `${m}м ${sec}с`;
+  };
+
+  const drawFullDeathScreen = (): void => {
+    const cv = document.getElementById('oxDeadMap') as HTMLCanvasElement | null;
+    if (!cv) return;
+    const rect = cv.getBoundingClientRect();
+    const W = Math.max(300, Math.round(rect.width || window.innerWidth * 0.65));
+    const H = Math.max(240, Math.round(rect.height || window.innerHeight));
+    cv.width = W;
+    cv.height = H;
+    const c = cv.getContext('2d')!;
+    const size = Math.min(W, H);
+    const ox = (W - size) / 2;
+    const oy = (H - size) / 2;
+    const toX = (wx: number): number => ox + ((wx + MAP_HALF) / WORLD.SIZE) * size;
+    const toY = (wz: number): number => oy + ((wz + MAP_HALF) / WORLD.SIZE) * size;
+
+    c.fillStyle = '#0e2236';
+    c.fillRect(0, 0, W, H);
+    c.drawImage(reliefBase, ox, oy, size, size);
+
+    const cols = 8;
+    const rows = 8;
+    const letters = 'ABCDEFGH';
+    c.strokeStyle = 'rgba(0,0,0,0.28)';
+    c.lineWidth = 1;
+    c.font = 'bold 10px sans-serif';
+    for (let i = 0; i <= cols; i++) {
+      const gx = ox + (i / cols) * size;
+      c.beginPath();
+      c.moveTo(gx, oy);
+      c.lineTo(gx, oy + size);
+      c.stroke();
+      if (i < cols) {
+        c.fillStyle = 'rgba(255,255,255,0.75)';
+        c.fillText(letters[i]!, gx + 4, oy + 12);
+      }
+    }
+    for (let j = 0; j <= rows; j++) {
+      const gy = oy + (j / rows) * size;
+      c.beginPath();
+      c.moveTo(ox, gy);
+      c.lineTo(ox + size, gy);
+      c.stroke();
+      if (j < rows) {
+        c.fillStyle = 'rgba(255,255,255,0.75)';
+        c.fillText(String(j + 1), ox + 4, gy + 24);
+      }
+    }
+
+    c.strokeStyle = '#9e7346';
+    c.lineWidth = 2.5;
+    for (const r of world.roads) {
+      c.beginPath();
+      c.moveTo(toX(r.a.x), toY(r.a.z));
+      c.lineTo(toX(r.b.x), toY(r.b.z));
+      c.stroke();
+    }
+
+    c.font = 'bold 11px sans-serif';
+    c.textAlign = 'center';
+    for (const p of world.pois) {
+      const px = toX(p.pos.x);
+      const py = toY(p.pos.z);
+      c.fillStyle = '#fff';
+      c.fillRect(px - 3, py - 3, 6, 6);
+      c.strokeStyle = '#000';
+      c.lineWidth = 3;
+      c.strokeText(p.name.toUpperCase(), px, py + 14);
+      c.fillText(p.name.toUpperCase(), px, py + 14);
+    }
+    c.textAlign = 'left';
+
+    const now = performance.now();
+    sleepBags.forEach((b, i) => {
+      const bx = toX(b.x);
+      const by = toY(b.z);
+      const ready = now >= b.cdUntil;
+      c.fillStyle = selectedBagIdx === i ? '#ffd23a' : ready ? '#4caf50' : '#777';
+      c.beginPath();
+      c.arc(bx, by, 7, 0, Math.PI * 2);
+      c.fill();
+      c.strokeStyle = '#000';
+      c.lineWidth = 2;
+      c.stroke();
+      c.fillStyle = '#fff';
+      c.font = 'bold 10px sans-serif';
+      c.fillText(`Спалка ${i + 1}`, bx + 9, by + 3);
+    });
+
+    const dp = lastDeath ?? { x: player.pos.x, z: player.pos.z };
+    const dx = toX(dp.x);
+    const dy = toY(dp.z);
+    c.fillStyle = '#c83228';
+    c.beginPath();
+    c.arc(dx, dy, 10, 0, Math.PI * 2);
+    c.fill();
+    c.strokeStyle = '#fff';
+    c.lineWidth = 2;
+    c.stroke();
+    c.beginPath();
+    c.moveTo(dx - 4, dy - 4);
+    c.lineTo(dx + 4, dy + 4);
+    c.moveTo(dx + 4, dy - 4);
+    c.lineTo(dx - 4, dy + 4);
+    c.stroke();
+
+    const kEl = document.getElementById('oxKiller');
+    const wEl = document.getElementById('oxWeapon');
+    const dEl = document.getElementById('oxDist');
+    const aEl = document.getElementById('oxAlive');
+    if (kEl) kEl.textContent = deathInfo.killer;
+    if (wEl) wEl.textContent = deathInfo.weapon;
+    if (dEl) dEl.textContent = `${deathInfo.dist.toFixed(1)}м`;
+    if (aEl) aEl.textContent = fmtAlive(now - aliveSince);
+
+    const listEl = document.getElementById('oxSpawnList');
+    if (listEl) {
+      let html = `<button data-sidx="-1" style="display:flex;align-items:center;gap:8px;padding:9px 10px;border-radius:6px;border:1px solid ${selectedBagIdx === -1 ? '#7cb342' : '#ffffff22'};background:${selectedBagIdx === -1 ? '#2a3326' : '#232830'};color:#fff;font-size:13px;font-weight:700;text-align:left;touch-action:manipulation"><span>↻</span><span>Случайная точка</span></button>`;
+      sleepBags.forEach((b, i) => {
+        const left = Math.max(0, Math.ceil((b.cdUntil - now) / 1000));
+        const active = selectedBagIdx === i;
+        html += `<button data-sidx="${i}" ${left > 0 ? 'disabled' : ''} style="display:flex;justify-content:space-between;align-items:center;padding:9px 10px;border-radius:6px;border:1px solid ${active ? '#7cb342' : '#ffffff22'};background:${active ? '#2a3326' : '#232830'};color:#fff;font-size:13px;font-weight:700;opacity:${left > 0 ? 0.5 : 1};touch-action:manipulation"><span>Спалка #${i + 1}</span><span style="font-size:11px;color:#9aa6b8">${left > 0 ? left + 'с' : 'Готово'}</span></button>`;
+      });
+      listEl.innerHTML = html;
+    }
+  };
+
+  document.getElementById('oxSpawnList')?.addEventListener(
+    'pointerdown',
+    (e) => {
+      const b = (e.target as HTMLElement | null)?.closest('button[data-sidx]');
+      if (!b || b.disabled) return;
+      e.stopImmediatePropagation();
+      selectedBagIdx = Number(b.dataset.sidx);
+      drawFullDeathScreen();
+    },
+    true,
+  );
+
+  document.getElementById('oxRespawnBtn')?.addEventListener(
+    'pointerdown',
+    (e) => {
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      unlockAudio();
+      const bag = selectedBagIdx >= 0 ? sleepBags[selectedBagIdx] ?? null : null;
+      if (bag && performance.now() < bag.cdUntil) {
+        toast('Спалка на перезарядке');
+        return;
+      }
+      if (bag) {
+        const cd = performance.now() + 30000;
+        for (const o of sleepBags) if (Math.hypot(o.x - bag.x, o.z - bag.z) <= 60) o.cdUntil = cd;
+      }
+      respawnBusyUntil = performance.now() + 2000;
+      const oldDead = document.getElementById('dead');
+      if (oldDead) oldDead.style.display = 'none';
+
+      if (bag) respawn(bag.x, bag.z);
+      else respawn();
+
+      aliveSince = performance.now();
+      lastTrackHp = player.hp;
+      selectedBagIdx = -1;
+      deadBox.style.display = 'none';
+      toast(bag ? 'Возрождение на спалке' : 'Возрождение на пляже');
+    },
+    true,
+  );
+
+  let lastRedraw = 0;
+  const watchFullDead = (now: number): void => {
+    requestAnimationFrame(watchFullDead);
+    const oldDead = document.getElementById('dead');
+    if (oldDead && oldDead.style.display === 'flex') {
+      oldDead.style.display = 'none';
+      if (deadBox.style.display !== 'flex') {
+        lastDeath = { x: player.pos.x, z: player.pos.z };
+        deadBox.style.display = 'flex';
+        drawFullDeathScreen();
+      }
+    }
+    if (deadBox.style.display === 'flex' && now - lastRedraw > 900) {
+      lastRedraw = now;
+      drawFullDeathScreen();
+    }
+  };
+  requestAnimationFrame(watchFullDead);
+})();
