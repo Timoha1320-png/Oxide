@@ -5,9 +5,69 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <meta name="theme-color" content="#000000" />
     <title>RELIZOXIDE</title>
+    <style>
+      * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; -webkit-user-select: none; user-select: none; }
+      html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #000; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #fff; }
+      #lobbySetBox {
+        position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 10050;
+        background: linear-gradient(135deg, rgba(16, 24, 34, 0.96), rgba(10, 15, 22, 0.98));
+        backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+        display: none; flex-direction: row;
+      }
+      #lobbySetBox.open { display: flex; }
+      .l-nav {
+        width: min(32vw, 230px); min-width: 155px; height: 100%;
+        background: rgba(8, 12, 18, 0.6); border-right: 1px solid rgba(255, 255, 255, 0.1);
+        padding: max(16px, env(safe-area-inset-top)) 0 max(16px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+        display: flex; flex-direction: column; justify-content: space-between;
+      }
+      .l-title { font-size: 20px; font-weight: 800; letter-spacing: 0.08em; padding: 4px 16px 18px; }
+      .l-tabs { display: flex; flex-direction: column; gap: 4px; }
+      .l-tab {
+        width: 100%; text-align: left; padding: 12px 16px; border: none; border-left: 3px solid transparent;
+        background: transparent; color: #9aa6b8; font-size: 13px; font-weight: 700; letter-spacing: 0.05em; touch-action: manipulation;
+      }
+      .l-tab.active {
+        background: linear-gradient(90deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.03));
+        border-left-color: #fff; color: #fff;
+      }
+      .l-ver { padding: 8px 16px; font-size: 10px; color: #6f7c8f; }
+      .l-body {
+        flex: 1; height: 100%; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y;
+        padding: max(56px, calc(env(safe-area-inset-top) + 46px)) max(20px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) 20px;
+      }
+      .l-close {
+        position: fixed; top: max(12px, env(safe-area-inset-top)); right: max(14px, env(safe-area-inset-right)); z-index: 10060;
+        width: 40px; height: 40px; border-radius: 6px; border: 1px solid rgba(255, 255, 255, 0.25);
+        background: rgba(15, 20, 28, 0.92); color: #fff; font-size: 22px; font-weight: 700; touch-action: manipulation;
+      }
+      .l-sec { font-size: 11px; font-weight: 700; letter-spacing: 0.08em; color: #8f9db2; margin: 14px 0 6px; text-transform: uppercase; }
+      .l-row {
+        display: flex; align-items: center; justify-content: space-between; gap: 12px;
+        background: rgba(255, 255, 255, 0.07); border: 1px solid rgba(255, 255, 255, 0.06);
+        border-radius: 4px; padding: 10px 14px; margin-bottom: 6px;
+      }
+      .l-lbl { font-size: 13px; font-weight: 700; letter-spacing: 0.03em; color: #e6ecf5; }
+      .l-val { font-size: 13px; font-weight: 700; color: #fff; min-width: 44px; text-align: right; }
+      .l-swrap { display: flex; align-items: center; gap: 12px; min-width: min(44vw, 240px); }
+      .l-slider {
+        -webkit-appearance: none; appearance: none; flex: 1; height: 6px; border-radius: 3px;
+        background: rgba(0, 0, 0, 0.55); outline: none; touch-action: pan-x;
+      }
+      .l-slider::-webkit-slider-thumb {
+        -webkit-appearance: none; appearance: none; width: 28px; height: 18px; border-radius: 3px;
+        background: #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+      }
+      .l-seg { display: flex; gap: 4px; }
+      .l-seg button {
+        padding: 6px 12px; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.16);
+        background: rgba(0, 0, 0, 0.45); color: #b7c2d4; font-size: 11px; font-weight: 700; touch-action: manipulation;
+      }
+      .l-seg button.active { background: #fff; color: #111; border-color: #fff; }
+    </style>
   </head>
-  <body style="margin:0;overflow:hidden;background:#000">
-    <div id="boot" style="position:fixed;inset:0;z-index:9999;background:radial-gradient(circle at 50% 45%,#0b101866,#05070bd9);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:12px;box-sizing:border-box;font-family:system-ui,-apple-system,sans-serif;color:#fff;pointer-events:auto">
+  <body>
+    <div id="boot" style="position:fixed;inset:0;z-index:9999;background:radial-gradient(circle at 50% 45%,#0b101866,#05070bd9);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:12px;pointer-events:auto">
       <canvas id="lobbyBg" style="position:fixed;inset:0;width:100%;height:100%;z-index:-1;pointer-events:none"></canvas>
       <div id="profCard" style="display:none;position:fixed;top:max(10px,env(safe-area-inset-top));left:12px;right:12px;justify-content:space-between;align-items:center;gap:8px">
         <div style="display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:10px;background:#0b1018d9;border:1px solid #ffffff26">
@@ -17,42 +77,90 @@
             <div id="uidLbl" style="font-size:10px;color:#9aa6b8">ID: —</div>
           </div>
         </div>
-        <button id="lobbySetBtn" style="padding:8px 12px;border-radius:10px;border:1px solid #ffffff26;background:#0b1018d9;color:#fff;font-size:12px;font-weight:700;touch-action:manipulation">Настройки</button>
+        <button id="lobbySetBtn" style="padding:8px 14px;border-radius:10px;border:1px solid #ffffff26;background:#0b1018d9;color:#fff;font-size:12px;font-weight:700;touch-action:manipulation">Настройки</button>
       </div>
 
       <div style="font-size:28px;font-weight:800;letter-spacing:.18em;text-shadow:0 2px 12px #000">RELIZOXIDE</div>
-      <div id="bootSub" style="font-size:12px;color:#9aa6b8;display:none"></div>
+      <div id="bootSub" style="font-size:12px;color:#cfd7e3;min-height:16px;display:none"></div>
       <div id="bootProg" style="width:min(72vw,260px);height:6px;border-radius:999px;background:#222;overflow:hidden">
         <div id="bootBar" style="width:0%;height:100%;background:#c84b2a"></div>
       </div>
 
-      <div id="srvPick" style="display:none;flex-direction:column;gap:8px;width:min(88vw,340px);max-height:68vh;overflow-y:auto">
+      <div id="srvPick" style="display:none;flex-direction:column;gap:8px;width:min(90vw,360px);max-height:66vh;overflow-y:auto;-webkit-overflow-scrolling:touch;touch-action:pan-y">
         <div id="srvList" style="display:flex;flex-direction:column;gap:8px"></div>
-      </div>
-
-      <div id="lobbySetBox" style="display:none;width:min(92vw,360px);padding:14px;border-radius:12px;background:#0e131bf2;border:1px solid #ffffff26;flex-direction:column;gap:10px">
-        <div style="display:flex;justify-content:space-between;align-items:center">
-          <b style="font-size:14px">Настройки</b>
-          <button id="lobbySetClose" style="padding:4px 9px;border-radius:7px;border:1px solid #ffffff26;background:#1c2330;color:#fff;font-size:12px">Закрыть</button>
-        </div>
-        <div style="font-size:11px;color:#9aa6b8">Графика</div>
-        <div id="lGfxRow" style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px">
-          <button data-pr="1" style="padding:8px;border-radius:8px;border:1px solid #ffffff26;background:#18202c;color:#fff;font-size:12px">Малое</button>
-          <button data-pr="1.5" style="padding:8px;border-radius:8px;border:1px solid #ffffff26;background:#18202c;color:#fff;font-size:12px">Среднее</button>
-          <button data-pr="2" style="padding:8px;border-radius:8px;border:1px solid #ffffff26;background:#18202c;color:#fff;font-size:12px">Большое</button>
-        </div>
-        <div style="font-size:11px;color:#9aa6b8">Чувствительность (Общая / Бедро / Прицел)</div>
-        <div id="lSensRow" style="display:flex;flex-direction:column;gap:6px"></div>
       </div>
     </div>
 
-    <button id="toLobby" style="display:none;position:fixed;left:10px;top:max(10px,env(safe-area-inset-top));z-index:9000;padding:7px 11px;border-radius:9px;border:1px solid #ffffff2a;background:#0b1018cc;color:#fff;font-family:system-ui,-apple-system,sans-serif;font-size:12px;font-weight:700;touch-action:manipulation">Лобби</button>
+    <div id="lobbySetBox">
+      <button id="lobbySetClose" class="l-close">×</button>
+      <div class="l-nav">
+        <div>
+          <div class="l-title">НАСТРОЙКИ</div>
+          <div class="l-tabs">
+            <button class="l-tab active" data-ltab="sens">ЧУВСТВИТЕЛЬНОСТЬ</button>
+            <button class="l-tab" data-ltab="gfx">ГРАФИКА</button>
+            <button class="l-tab" data-ltab="sys">СИСТЕМА</button>
+          </div>
+        </div>
+        <div class="l-ver">RELIZOXIDE v1.0 · LOBBY</div>
+      </div>
+      <div class="l-body">
+        <div id="lPane-sens">
+          <div class="l-sec">ЧУВСТВИТЕЛЬНОСТЬ КАМЕРЫ</div>
+          <div id="lSensRow"></div>
+        </div>
+        <div id="lPane-gfx" style="display:none">
+          <div class="l-sec">КАЧЕСТВО И ПРОРИСОВКА</div>
+          <div class="l-row">
+            <span class="l-lbl">КАЧЕСТВО ГРАФИКИ</span>
+            <div class="l-seg" id="lGfxRow">
+              <button data-pr="1">НИЗКОЕ</button>
+              <button data-pr="1.5" class="active">СРЕДНЕЕ</button>
+              <button data-pr="2">ВЫСОКОЕ</button>
+            </div>
+          </div>
+          <div class="l-row">
+            <span class="l-lbl">УГОЛ ОБЗОРА (FOV)</span>
+            <div class="l-swrap">
+              <span class="l-val" id="lFovVal">72</span>
+              <input class="l-slider" id="lFovRng" type="range" min="60" max="95" step="1" value="72" />
+            </div>
+          </div>
+          <div class="l-sec">ЦВЕТ КРОВИ ПРИ ПОПАДАНИИ</div>
+          <div id="lBloodCards" style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:6px">
+            <button data-hcol="red" style="padding:10px;border-radius:6px;border:2px solid #fff;background:#1c222b;color:#fff;font-weight:700;font-size:11px;display:flex;flex-direction:column;align-items:center;gap:6px">
+              <span style="width:36px;height:36px;border-radius:50%;background:radial-gradient(circle,#ff2e2e,#7a0c0c)"></span>
+              <span>КРАСНЫЙ</span>
+            </button>
+            <button data-hcol="black" style="padding:10px;border-radius:6px;border:2px solid #ffffff22;background:#1c222b;color:#fff;font-weight:700;font-size:11px;display:flex;flex-direction:column;align-items:center;gap:6px">
+              <span style="width:36px;height:36px;border-radius:50%;background:radial-gradient(circle,#383c42,#090a0c)"></span>
+              <span>ЧЁРНЫЙ</span>
+            </button>
+            <button data-hcol="cyan" style="padding:10px;border-radius:6px;border:2px solid #ffffff22;background:#1c222b;color:#fff;font-weight:700;font-size:11px;display:flex;flex-direction:column;align-items:center;gap:6px">
+              <span style="width:36px;height:36px;border-radius:50%;background:radial-gradient(circle,#24e5ff,#0a5b6e)"></span>
+              <span>ГОЛУБОЙ</span>
+            </button>
+          </div>
+        </div>
+        <div id="lPane-sys" style="display:none">
+          <div class="l-sec">ДАННЫЕ И СОХРАНЕНИЯ</div>
+          <div class="l-row">
+            <span class="l-lbl">СБРОСИТЬ СОХРАНЕНИЕ МИРА</span>
+            <div class="l-seg"><button id="lWipeSave" style="background:#9e3c2b;color:#fff">СБРОСИТЬ ВСЁ</button></div>
+          </div>
+        </div>
+      </div>
+    </div>
 
+    <button id="toLobby" style="display:none;position:fixed;left:10px;top:max(10px,env(safe-area-inset-top));z-index:9000;padding:7px 11px;border-radius:9px;border:1px solid #ffffff2a;background:#0b1018cc;color:#fff;font-size:12px;font-weight:700;touch-action:manipulation">Лобби</button>
     <script>
       (() => {
-        const SOLOS = [
-          { id: 'solo_1', name: 'Одиночка #1 · Остров', note: 'Стандартный мир' },
-          { id: 'solo_2', name: 'Одиночка #2 · Хардкор', note: 'Повышенная сложность' },
+        const SERVERS = [
+          { id: 'local_1', name: 'Локальный сервер', note: 'Одиночный мир · Доступен для входа', dev: false },
+          { id: 'pvp_1', name: 'ПВП сервера', note: 'Сражения на острове и рейды', dev: true },
+          { id: 'build_1', name: 'Билд сервера', note: 'Строительство без ограничений', dev: true },
+          { id: 'item_1', name: 'Item сервер', note: 'Тест оружия и предметов', dev: true },
+          { id: 'online_1', name: 'Онлайн', note: 'Мультиплеер с игроками', dev: true },
         ];
         let uid = localStorage.getItem('oxide_uid_v1');
         if (!uid) {
@@ -81,34 +189,86 @@
         const drawLobbySens = () => {
           const row = document.getElementById('lSensRow');
           if (!row) return;
-          row.innerHTML = [['all', 'Общая'], ['hip', 'Бедро'], ['ads', 'Прицел']]
-            .map(([k, lbl]) => `<div style="display:flex;justify-content:space-between;align-items:center;font-size:12px"><span>${lbl}: <b>${sens[k].toFixed(1)}</b></span><div style="display:flex;gap:6px"><button data-k="${k}" data-d="-0.1" style="padding:4px 10px;border-radius:6px;border:1px solid #ffffff26;background:#18202c;color:#fff">-</button><button data-k="${k}" data-d="0.1" style="padding:4px 10px;border-radius:6px;border:1px solid #ffffff26;background:#18202c;color:#fff">+</button></div></div>`)
+          row.innerHTML = [
+            ['all', 'ОБЩАЯ ЧУВСТВИТЕЛЬНОСТЬ'],
+            ['hip', 'ОТ БЕДРА'],
+            ['ads', 'В ПРИЦЕЛЕ (ADS)'],
+          ]
+            .map(([k, lbl]) => {
+              const pct = Math.round(sens[k] * 100);
+              return `<div class="l-row"><span class="l-lbl">${lbl}</span><div class="l-swrap"><span class="l-val" id="lval-${k}">${pct}%</span><input class="l-slider" type="range" min="20" max="250" step="5" value="${pct}" data-sk="${k}"></div></div>`;
+            })
             .join('');
         };
         drawLobbySens();
-        document.getElementById('lSensRow')?.addEventListener('click', (e) => {
-          const b = e.target.closest('button[data-k]');
-          if (!b) return;
-          const k = b.dataset.k;
-          sens[k] = Math.min(3, Math.max(0.2, +(sens[k] + Number(b.dataset.d)).toFixed(1)));
+
+        document.getElementById('lSensRow')?.addEventListener('input', (e) => {
+          const inp = e.target.closest('input[data-sk]');
+          if (!inp) return;
+          const k = inp.dataset.sk;
+          const pct = Number(inp.value);
+          sens[k] = +(pct / 100).toFixed(2);
+          const lbl = document.getElementById('lval-' + k);
+          if (lbl) lbl.textContent = pct + '%';
           localStorage.setItem('oxide_sens_v1', JSON.stringify(sens));
-          drawLobbySens();
         });
+
+        document.querySelectorAll('.l-tab').forEach((tab) => {
+          tab.addEventListener('click', () => {
+            document.querySelectorAll('.l-tab').forEach((t) => t.classList.remove('active'));
+            tab.classList.add('active');
+            const key = tab.dataset.ltab;
+            ['sens', 'gfx', 'sys'].forEach((p) => {
+              const el = document.getElementById('lPane-' + p);
+              if (el) el.style.display = p === key ? 'block' : 'none';
+            });
+          });
+        });
+
+        const curPr = localStorage.getItem('oxide_pr_v1') || '1.5';
+        document.querySelectorAll('#lGfxRow button').forEach((b) => b.classList.toggle('active', b.dataset.pr === curPr));
         document.getElementById('lGfxRow')?.addEventListener('click', (e) => {
           const b = e.target.closest('button[data-pr]');
           if (!b) return;
           localStorage.setItem('oxide_pr_v1', b.dataset.pr);
-          document.querySelectorAll('#lGfxRow button').forEach((x) => (x.style.background = x === b ? '#c84b2a' : '#18202c'));
-        });
-        document.getElementById('lobbySetBtn')?.addEventListener('click', () => {
-          if (pick) pick.style.display = 'none';
-          if (setBox) setBox.style.display = 'flex';
-        });
-        document.getElementById('lobbySetClose')?.addEventListener('click', () => {
-          if (setBox) setBox.style.display = 'none';
-          if (pick) pick.style.display = 'flex';
+          document.querySelectorAll('#lGfxRow button').forEach((x) => x.classList.toggle('active', x === b));
         });
 
+        const fovRng = document.getElementById('lFovRng');
+        const fovVal = document.getElementById('lFovVal');
+        const savedFov = localStorage.getItem('oxide_fov_v1') || '72';
+        if (fovRng) fovRng.value = savedFov;
+        if (fovVal) fovVal.textContent = savedFov;
+        fovRng?.addEventListener('input', () => {
+          localStorage.setItem('oxide_fov_v1', fovRng.value);
+          if (fovVal) fovVal.textContent = fovRng.value;
+        });
+
+        const curHcol = localStorage.getItem('oxide_hitcol_v1') || 'red';
+        document.querySelectorAll('#lBloodCards button').forEach((b) => {
+          b.style.borderColor = b.dataset.hcol === curHcol ? '#fff' : '#ffffff22';
+        });
+        document.getElementById('lBloodCards')?.addEventListener('click', (e) => {
+          const b = e.target.closest('button[data-hcol]');
+          if (!b) return;
+          localStorage.setItem('oxide_hitcol_v1', b.dataset.hcol);
+          document.querySelectorAll('#lBloodCards button').forEach((x) => {
+            x.style.borderColor = x === b ? '#fff' : '#ffffff22';
+          });
+        });
+
+        document.getElementById('lWipeSave')?.addEventListener('click', () => {
+          localStorage.removeItem('oxide_save_v1');
+          location.reload();
+        });
+
+        document.getElementById('lobbySetBtn')?.addEventListener('click', () => {
+          drawLobbySens();
+          setBox?.classList.add('open');
+        });
+        document.getElementById('lobbySetClose')?.addEventListener('click', () => {
+          setBox?.classList.remove('open');
+        });
         let busy = false;
         let loadTimer = 0;
 
@@ -136,8 +296,14 @@
 
         const draw = () => {
           if (!list) return;
-          list.innerHTML = SOLOS.map(
-            (s) => `<button data-srv="${s.id}" data-name="${s.name}" style="text-align:left;padding:12px;border-radius:10px;border:1px solid #ffffff26;background:#161b24e6;color:#fff;touch-action:manipulation"><div style="font-size:14px;font-weight:700">${s.name}</div><div style="font-size:11px;color:#9aa6b8;margin-top:2px">${s.note}</div></button>`,
+          list.innerHTML = SERVERS.map(
+            (s) => `<button data-srv="${s.id}" data-name="${s.name}" data-dev="${s.dev ? '1' : '0'}" style="display:flex;justify-content:space-between;align-items:center;gap:10px;text-align:left;padding:12px;border-radius:10px;border:1px solid ${s.dev ? '#ffffff18' : '#568438'};background:${s.dev ? '#12161ee6' : '#18241ae6'};color:#fff;opacity:${s.dev ? '0.78' : '1'};touch-action:manipulation">
+              <div>
+                <div style="font-size:14px;font-weight:700">${s.name}</div>
+                <div style="font-size:11px;color:#9aa6b8;margin-top:2px">${s.note}</div>
+              </div>
+              <span style="padding:4px 8px;border-radius:6px;font-size:10px;font-weight:800;white-space:nowrap;background:${s.dev ? '#2c3340' : '#568438'};color:${s.dev ? '#b7c2d4' : '#fff'}">${s.dev ? 'В РАЗРАБОТКЕ' : 'ИГРАТЬ'}</span>
+            </button>`,
           ).join('');
         };
 
@@ -147,8 +313,8 @@
           localStorage.setItem('oxide_srv_v1', id);
           if (pick) pick.style.display = 'none';
           if (prof) prof.style.display = 'none';
-          if (setBox) setBox.style.display = 'none';
-          runLoad(3000, `Вход: ${name}`, () => {
+          setBox?.classList.remove('open');
+          runLoad(2200, `Вход: ${name}`, () => {
             busy = false;
             if (box) {
               box.style.display = 'none';
@@ -168,18 +334,25 @@
             box.style.display = 'flex';
             box.style.pointerEvents = 'auto';
           }
-          runLoad(3000, 'Возврат в лобби', () => { draw(); showLobby(); });
+          runLoad(1800, 'Возврат в лобби', () => { draw(); showLobby(); });
         });
 
         list?.addEventListener('click', (e) => {
           const b = e.target.closest('button[data-srv]');
           if (!b) return;
+          if (b.dataset.dev === '1') {
+            if (sub) {
+              sub.style.display = 'block';
+              sub.textContent = `${b.dataset.name}: в разработке`;
+              setTimeout(() => { if (sub && !busy) sub.style.display = 'none'; }, 1800);
+            }
+            return;
+          }
           enter(b.dataset.srv, b.dataset.name);
         });
 
         draw();
         runLoad(900, 'Загрузка RELIZOXIDE', showLobby);
-
         const bg = document.getElementById('lobbyBg');
         const g = bg?.getContext('2d');
         const drawBg = (t) => {
