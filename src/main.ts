@@ -3920,3 +3920,122 @@ window.addEventListener('unhandledrejection', (e) => toast(`REJ:${String(e.reaso
     cleanResp.addEventListener('pointerup', doResp);
   }
 })();
+// ───────────── ФИКС ЗАВИСАНИЯ 3D-ЭКРАНА, КАМЕРЫ И ВОЗРОЖДЕНИЯ ─────────────
+(() => {
+  // 1. Возвращаем родной requestAnimationFrame (снимаем заморозку рендера)
+  window.requestAnimationFrame = origRaf;
+  lastT = performance.now();
+  origRaf(frame);
+
+  // 2. Чиним поворот камеры на iPhone Safari (убираем сломанный synthMove)
+  const oldR = document.getElementById('zoneR');
+  if (oldR) {
+    const newR = oldR.cloneNode(true) as HTMLElement;
+    oldR.replaceWith(newR);
+    let rId = -1;
+    let rx = 0;
+    let ry = 0;
+    let moved = 0;
+
+    newR.addEventListener('pointerdown', (e) => {
+      if (rId !== -1) return;
+      rId = e.pointerId;
+      try { newR.setPointerCapture(e.pointerId); } catch {}
+      rx = e.clientX;
+      ry = e.clientY;
+      moved = 0;
+    });
+
+    newR.addEventListener('pointermove', (e) => {
+      if (e.pointerId !== rId) return;
+      const mul = sens.all * (camera.fov < 60 ? sens.ads : sens.hip);
+      const dx = (e.clientX - rx) * mul;
+      const dy = (e.clientY - ry) * mul;
+      rx = e.clientX;
+      ry = e.clientY;
+      moved += Math.abs(dx) + Math.abs(dy);
+      player.yaw -= dx * 0.0045;
+      player.pitch = clamp(player.pitch - dy * 0.0045, -1.5, 1.5);
+    });
+
+    const endR = (e: PointerEvent): void => {
+      if (e.pointerId !== rId) return;
+      rId = -1;
+      if (e.pointerType === 'mouse' && moved < 4 && e.type === 'pointerup') doAttack();
+    };
+    newR.addEventListener('pointerup', endR);
+    newR.addEventListener('pointercancel', endR);
+  }
+
+  // 3. Гарантированный перенос на пляж или спалку при нажатии на любую кнопку возрождения
+  let pickedBag = -1;
+
+  const teleportRespawn = (bagIdx: number): void => {
+    unlockAudio();
+    const bag = bagIdx >= 0 ? (sleepBags[bagIdx] ?? null) : null;
+    if (bag && performance.now() < bag.cdUntil) {
+      toast('Спалка на перезарядке');
+      return;
+    }
+    if (bag) {
+      const cd = performance.now() + 30000;
+      for (const o of sleepBags) {
+        if (Math.hypot(o.x - bag.x, o.z - bag.z) <= 60) o.cdUntil = cd;
+      }
+    }
+
+    respawnBusyUntil = performance.now() + 3000;
+    const oldDead = document.getElementById('dead');
+    if (oldDead) oldDead.style.display = 'none';
+    deadBox.style.display = 'none';
+
+    if (bag) respawn(bag.x, bag.z);
+    else respawn();
+
+    camera.position.set(player.pos.x, player.pos.y + EYE, player.pos.z);
+    camera.rotation.set(player.pitch, player.yaw, 0);
+    updateChunks();
+    streamStatics();
+    renderer.render(scene, camera);
+    saveSolo();
+
+    pickedBag = -1;
+    toast(bag ? 'Возрождение на спалке' : 'Возрождение на пляже');
+  };
+
+  const handleDeadTap = (e: Event): void => {
+    const btn = (e.target as HTMLElement | null)?.closest('button');
+    if (!btn || btn.disabled) return;
+    e.stopImmediatePropagation();
+    e.preventDefault();
+
+    const sidx = btn.dataset.sidx;
+    if (sidx !== undefined) {
+      pickedBag = Number(sidx);
+      deadBox.querySelectorAll<HTMLButtonElement>('button[data-sidx]').forEach((b) => {
+        const active = Number(b.dataset.sidx) === pickedBag;
+        b.style.borderColor = active ? '#7cb342' : '#ffffff22';
+        b.style.background = active ? '#2a3326' : '#232830';
+      });
+      return;
+    }
+
+    if (btn.id === 'oxRespawnBtn') {
+      teleportRespawn(pickedBag);
+      return;
+    }
+
+    const txt = (btn.textContent ?? '').trim();
+    if (txt.toLowerCase().startsWith('пляж')) {
+      teleportRespawn(-1);
+      return;
+    }
+    const m = txt.match(/^Спалка\s*#?(\d+)/i);
+    if (m) {
+      teleportRespawn(Number(m[1]) - 1);
+    }
+  };
+
+  deadBox.addEventListener('pointerup', handleDeadTap, true);
+  deadBox.addEventListener('click', handleDeadTap, true);
+})();
