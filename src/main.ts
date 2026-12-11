@@ -2973,15 +2973,22 @@ function frame(now: number): void {
 applyGfx();
 refreshGfxUi();
 requestAnimationFrame(frame);
-// ───────────── КРЕСТИКИ × НА ВСЕХ ОКНАХ И ПОВТОРНОЕ ЗАКРЫТИЕ ─────────────
+// ───────────── КРЕСТИКИ × НА ВСЕХ ОКНАХ ─────────────
 (() => {
+  const hideEl = (id: string): void => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.classList.remove('open');
+    el.style.display = 'none';
+  };
+
   const addCloseX = (box: HTMLElement | null, onClose: () => void): void => {
     if (!box || box.querySelector('.close-x')) return;
     const x = document.createElement('button');
     x.className = 'close-x';
     x.textContent = '×';
     x.style.cssText =
-      'position:sticky;top:0;float:right;z-index:5;min-width:38px;min-height:38px;padding:4px 10px;font-size:22px;line-height:1;border-radius:9px;background:#232a36;border:1px solid #ffffff33;color:#fff;touch-action:manipulation';
+      'position:sticky;top:0;float:right;z-index:10;min-width:38px;min-height:38px;padding:4px 10px;font-size:22px;line-height:1;border-radius:9px;background:#232a36;border:1px solid #ffffff33;color:#fff;touch-action:manipulation';
     const close = (e: Event): void => {
       e.stopPropagation();
       e.preventDefault();
@@ -2993,14 +3000,17 @@ requestAnimationFrame(frame);
   };
 
   addCloseX(document.getElementById('dBag'), () => {
-    setBag(false);
-    showDrawer('dBag', false, 'left');
+    const el = document.getElementById('dBag');
+    if (el) { el.classList.remove('open'); el.style.left = '-110vw'; }
   });
   addCloseX(document.getElementById('dMap'), () => {
-    setMap(false);
-    showDrawer('dMap', false, 'right');
+    const el = document.getElementById('dMap');
+    if (el) { el.classList.remove('open'); el.style.right = '-110vw'; }
   });
-  addCloseX(document.getElementById('dSet'), () => openSet(false));
-  addCloseX(document.getElementById('panel'), () => closePanel());
-  addCloseX(document.getElementById('chatrow'), () => setChat(false));
+  addCloseX(document.getElementById('dSet'), () => {
+    const el = document.getElementById('dSet');
+    if (el) { el.classList.remove('open'); el.style.right = '-110vw'; }
+  });
+  addCloseX(document.getElementById('panel'), () => hideEl('panel'));
+  addCloseX(document.getElementById('chatrow'), () => hideEl('chatrow'));
 })();
