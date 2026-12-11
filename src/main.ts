@@ -3251,11 +3251,24 @@ const doSpawn = (bag: BagPoint | null): void => {
     for (const o of sleepBags) if (Math.hypot(o.x - bag.x, o.z - bag.z) <= 60) o.cdUntil = cd;
   }
   respawnBusyUntil = performance.now() + 1500;
+  deadBox.style.display = 'none';
   if (bag) respawn(bag.x, bag.z);
   else respawn();
-  deadBox.style.display = 'none';
-    renderDead();
 };
-deadBox.onpointerup = null;
+
+deadBox.addEventListener('pointerup', (e) => {
+  const btn = (e.target as HTMLElement | null)?.closest('button');
+  if (!btn || btn.disabled) return;
+  const txt = (btn.textContent ?? '').trim();
+  if (txt.toLowerCase() === 'пляж') {
+    doSpawn(null);
+    return;
+  }
+  const m = txt.match(/^Спалка (\d+)/);
+  if (!m) return;
+  const bag = sleepBags[Number(m[1]) - 1];
+  if (!bag || performance.now() < bag.cdUntil) return;
+  doSpawn(bag);
+});
 window.addEventListener('error', (e) => toast(`ERR:${e.lineno}:${e.message}`));
 window.addEventListener('unhandledrejection', (e) => toast(`REJ:${String(e.reason)}`));
