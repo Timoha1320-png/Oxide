@@ -3758,7 +3758,7 @@ window.addEventListener('unhandledrejection', (e) => toast(`REJ:${String(e.reaso
   document.getElementById('oxSpawnList')?.addEventListener(
     'pointerdown',
     (e) => {
-      const b = (e.target as HTMLElement | null)?.closest('button[data-sidx]');
+            const b = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('button[data-sidx]');
       if (!b || b.disabled) return;
       e.stopImmediatePropagation();
       selectedBagIdx = Number(b.dataset.sidx);
