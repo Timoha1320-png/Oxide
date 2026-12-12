@@ -4121,3 +4121,445 @@ requestAnimationFrame(frame);
     }
   }, 200);
 })();
+// ───────────── OXIDE UI + FIX РЕСПАВНА + КРАСНАЯ АДМИНКА (ЧАСТЬ 1) ─────────────
+(() => {
+  const oxStyle = document.createElement('style');
+  oxStyle.textContent = `
+    #hpw{left:calc(12px + env(safe-area-inset-left))!important;top:calc(12px + env(safe-area-inset-top))!important;width:176px!important;height:22px!important;background:rgba(14,18,24,.72)!important;border:1px solid rgba(255,255,255,.16)!important;border-radius:4px!important}
+    #hpf{background:linear-gradient(90deg,#68a832,#82c942)!important}
+    #hpt{font-size:12px!important;font-weight:800!important;line-height:20px!important;text-shadow:0 1px 2px #000!important}
+    #clock{left:calc(12px + env(safe-area-inset-left))!important;top:calc(40px + env(safe-area-inset-top))!important;background:rgba(14,18,24,.65)!important;border:1px solid rgba(255,255,255,.12)!important;border-radius:4px!important;font-size:11px!important;font-weight:700!important;padding:3px 8px!important}
+    #toLobby{left:calc(12px + env(safe-area-inset-left))!important;top:calc(68px + env(safe-area-inset-top))!important;background:rgba(14,18,24,.65)!important;border:1px solid rgba(255,255,255,.14)!important;border-radius:4px!important;padding:5px 10px!important;font-size:11px!important}
+    #menu{right:calc(12px + env(safe-area-inset-right))!important;top:calc(12px + env(safe-area-inset-top))!important;gap:6px!important}
+    #ui #menu button{background:rgba(14,18,24,.68)!important;border:1px solid rgba(255,255,255,.16)!important;border-radius:5px!important;padding:7px 10px!important;font-size:11px!important;font-weight:700!important;letter-spacing:.03em!important}
+    #ui #menu button#bAdminRed{background:linear-gradient(135deg,#d92b2b,#8f1414)!important;border:1px solid #ff7a7a!important;color:#fff!important;box-shadow:0 0 12px rgba(229,45,45,.55)!important}
+    #bSprint{left:calc(16px + env(safe-area-inset-left))!important;bottom:calc(96px + env(safe-area-inset-bottom))!important;background:rgba(14,18,24,.62)!important;border:1px solid rgba(255,255,255,.16)!important;border-radius:5px!important;padding:7px 11px!important;font-size:11px!important;font-weight:700!important}
+    #bSprint.on{background:rgba(86,132,56,.85)!important;border-color:#a4e86b!important}
+    #bAttack{right:calc(22px + env(safe-area-inset-right))!important;bottom:calc(88px + env(safe-area-inset-bottom))!important;width:78px!important;height:78px!important;background:rgba(180,42,42,.58)!important;border:2px solid rgba(255,255,255,.28)!important;font-size:13px!important;font-weight:800!important}
+    #bUse{right:calc(112px + env(safe-area-inset-right))!important;bottom:calc(134px + env(safe-area-inset-bottom))!important;width:52px!important;height:52px!important;background:rgba(14,18,24,.62)!important;border:1px solid rgba(255,255,255,.24)!important;font-weight:800!important}
+    #bJump{right:calc(26px + env(safe-area-inset-right))!important;bottom:calc(180px + env(safe-area-inset-bottom))!important;width:50px!important;height:50px!important;background:rgba(14,18,24,.62)!important;border:1px solid rgba(255,255,255,.24)!important;font-weight:800!important}
+    #hotbar{bottom:calc(10px + env(safe-area-inset-bottom))!important;gap:5px!important}
+    .slot{width:50px!important;height:50px!important;background:rgba(14,18,24,.68)!important;border:1px solid rgba(255,255,255,.18)!important;border-radius:4px!important}
+    .slot.sel{border:2px solid #e8b938!important;background:rgba(65,58,28,.72)!important}
+    #cross{width:6px!important;height:6px!important;margin:-3px!important;background:rgba(255,255,255,.85)!important;border:none!important;border-radius:50%!important;box-shadow:0 0 3px #000!important}
+    #dSet.ox-full{position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;max-width:none!important;right:auto!important;left:0!important;top:0!important;bottom:0!important;transform:none!important;margin:0!important;padding:0!important;z-index:9200!important;background:linear-gradient(135deg,rgba(16,24,34,.96),rgba(10,15,22,.98))!important;backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);display:none;flex-direction:row;color:#fff}
+    #dSet.ox-full.open{display:flex!important}
+    .ox-nav{width:min(32vw,230px);min-width:155px;height:100%;background:rgba(8,12,18,.6);border-right:1px solid rgba(255,255,255,.1);padding:max(16px,env(safe-area-inset-top)) 0 max(16px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left));display:flex;flex-direction:column;justify-content:space-between}
+    .ox-title{font-size:20px;font-weight:800;letter-spacing:.08em;padding:4px 16px 18px}
+    .ox-tabs{display:flex;flex-direction:column;gap:4px}
+    .ox-tab{width:100%;text-align:left;padding:12px 16px;border:none;border-left:3px solid transparent;border-radius:0;background:transparent;color:#9aa6b8;font-size:13px;font-weight:700;letter-spacing:.05em}
+    .ox-tab.active{background:linear-gradient(90deg,rgba(255,255,255,.16),rgba(255,255,255,.03));border-left-color:#fff;color:#fff}
+    .ox-ver{padding:8px 16px;font-size:10px;color:#6f7c8f}
+    .ox-body{flex:1;height:100%;overflow-y:auto;-webkit-overflow-scrolling:touch;touch-action:pan-y;padding:max(56px,calc(env(safe-area-inset-top) + 46px)) max(20px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) 20px}
+    .ox-close{position:fixed;top:max(12px,env(safe-area-inset-top));right:max(14px,env(safe-area-inset-right));z-index:9210;width:40px;height:40px;border-radius:6px;border:1px solid rgba(255,255,255,.25);background:rgba(15,20,28,.92);color:#fff;font-size:22px;font-weight:700}
+    .ox-sec{font-size:11px;font-weight:700;letter-spacing:.08em;color:#8f9db2;margin:14px 0 6px;text-transform:uppercase}
+    .ox-row{display:flex;align-items:center;justify-content:space-between;gap:12px;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.06);border-radius:4px;padding:10px 14px;margin-bottom:6px}
+    .ox-row-lbl{font-size:13px;font-weight:700;letter-spacing:.03em;color:#e6ecf5}
+    .ox-row-val{font-size:13px;font-weight:700;color:#fff;min-width:44px;text-align:right}
+    .ox-slider-wrap{display:flex;align-items:center;gap:12px;min-width:min(44vw,240px)}
+    .ox-slider{-webkit-appearance:none;appearance:none;flex:1;height:6px;border-radius:3px;background:rgba(0,0,0,.55);outline:none;touch-action:pan-x}
+    .ox-slider::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:28px;height:18px;border-radius:3px;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.6)}
+    .ox-seg{display:flex;gap:4px;flex-wrap:wrap}
+    .ox-seg button{padding:6px 12px;border-radius:4px;border:1px solid rgba(255,255,255,.16);background:rgba(0,0,0,.45);color:#b7c2d4;font-size:11px;font-weight:700}
+    .ox-seg button.active{background:#fff;color:#111;border-color:#fff}
+    #chatlog.ox-chatlog{position:fixed!important;left:max(12px,env(safe-area-inset-left))!important;bottom:138px!important;top:auto!important;width:min(76vw,330px)!important;max-height:145px!important;overflow-y:auto!important;padding:8px 10px!important;border-radius:6px!important;background:rgba(10,14,20,.72)!important;border:1px solid rgba(255,255,255,.12)!important;font-size:12px!important;z-index:22!important}
+    #chatrow.ox-chatrow{position:fixed!important;left:max(12px,env(safe-area-inset-left))!important;bottom:88px!important;top:auto!important;right:auto!important;width:min(84vw,350px)!important;padding:6px!important;border-radius:6px!important;background:rgba(12,17,25,.94)!important;border:1px solid rgba(255,255,255,.22)!important;display:none;align-items:center!important;gap:6px!important;z-index:45!important}
+    #chatrow.ox-chatrow input{flex:1!important;min-width:0!important;height:36px!important;padding:0 10px!important;border-radius:5px!important;border:1px solid rgba(255,255,255,.18)!important;background:rgba(255,255,255,.08)!important;color:#fff!important;font-size:15px!important}
+    #chatrow.ox-chatrow button{height:36px!important;min-width:38px!important;padding:0 10px!important;border-radius:5px!important}
+    #oxAdminModal{position:fixed;inset:0;z-index:9500;background:rgba(8,10,14,.78);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);display:none;align-items:center;justify-content:center;padding:16px;pointer-events:auto}
+    .ox-adm-card{width:min(92vw,440px);max-height:88vh;overflow-y:auto;background:linear-gradient(160deg,#241013,#13161d);border:1px solid #e53935;border-radius:10px;padding:16px;box-shadow:0 10px 30px rgba(229,57,53,.35);color:#fff}
+    .ox-adm-head{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid rgba(255,90,90,.25);padding-bottom:10px;margin-bottom:12px}
+    .ox-adm-title{font-size:16px;font-weight:800;letter-spacing:.08em;color:#ff6b6b}
+    .ox-adm-btn{background:#b82525;border:1px solid #ff6b6b55;color:#fff;border-radius:5px;padding:8px 12px;font-size:12px;font-weight:700}
+  `;
+  document.head.appendChild(oxStyle);
+  const addCloseX = (box: HTMLElement | null, onClose: () => void): void => {
+    if (!box || box.querySelector('.close-x')) return;
+    const x = document.createElement('button');
+    x.className = 'close-x';
+    x.textContent = '×';
+    x.style.cssText = 'position:sticky;top:0;float:right;z-index:10;min-width:36px;min-height:36px;padding:4px 10px;font-size:20px;line-height:1;border-radius:6px;background:#232a36;border:1px solid #ffffff33;color:#fff';
+    x.addEventListener('pointerup', (e) => { e.stopPropagation(); e.preventDefault(); onClose(); });
+    box.prepend(x);
+  };
+  addCloseX(document.getElementById('dBag'), () => setBag(false));
+  addCloseX(document.getElementById('panel'), () => closePanel());
+
+  const cLog = document.getElementById('chatlog');
+  const cRow = document.getElementById('chatrow');
+  if (cLog) cLog.classList.add('ox-chatlog');
+  if (cRow) {
+    cRow.classList.add('ox-chatrow');
+    const xChat = document.createElement('button');
+    xChat.textContent = '×';
+    xChat.style.cssText = 'background:#283140;border:1px solid rgba(255,255,255,.2);color:#fff;font-size:18px';
+    xChat.addEventListener('pointerup', (e) => { e.stopPropagation(); e.preventDefault(); setChat(false); });
+    cRow.appendChild(xChat);
+  }
+
+  const dMap = document.getElementById('dMap');
+  if (dMap) {
+    dMap.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;max-width:none;right:auto;left:0;top:0;bottom:0;transform:none;margin:0;padding:0;background:#0e2236;z-index:9100;display:none';
+    dMap.innerHTML = `<button id="oxMapClose" style="position:fixed;top:max(12px,env(safe-area-inset-top));right:max(14px,env(safe-area-inset-right));z-index:9110;width:42px;height:42px;border-radius:6px;border:1px solid #ffffff38;background:#101620e6;color:#fff;font-size:22px;font-weight:700">×</button><canvas id="mapc" style="width:100%;height:100%;display:block"></canvas>`;
+    const toggleFullMap = (v: boolean): void => {
+      mapOpen = v;
+      dMap.classList.toggle('open', v);
+      dMap.style.display = v ? 'block' : 'none';
+      if (v) {
+        const cv = document.getElementById('mapc') as HTMLCanvasElement | null;
+        if (cv) { cv.width = window.innerWidth; cv.height = window.innerHeight; }
+        drawMap();
+      }
+    };
+    document.getElementById('oxMapClose')?.addEventListener('pointerup', (e) => { e.stopPropagation(); e.preventDefault(); toggleFullMap(false); });
+    document.getElementById('bMap')?.addEventListener('pointerdown', (e) => { e.stopImmediatePropagation(); e.preventDefault(); toggleFullMap(dMap.style.display !== 'block'); }, true);
+  }
+
+  const menuEl = document.getElementById('menu');
+  const adminModal = document.createElement('div');
+  adminModal.id = 'oxAdminModal';
+  adminModal.innerHTML = `
+    <div class="ox-adm-card">
+      <div class="ox-adm-head">
+        <div class="ox-adm-title">★ АДМИН ПАНЕЛЬ</div>
+        <button id="oxAdmModalClose" style="background:#3a181c;border:1px solid #ff6b6b55;color:#fff;width:34px;height:34px;border-radius:5px;font-size:20px">×</button>
+      </div>
+      <div class="ox-row"><span class="ox-row-lbl">РЕЖИМ ПОЛЁТА (FLY)</span><button id="oxAdmFlyBtn" class="ox-adm-btn">ВЫКЛ</button></div>
+      <div class="ox-row"><span class="ox-row-lbl">ВОССТАНОВИТЬ 100 ХП</span><button id="oxAdmHealBtn" class="ox-adm-btn">ЛЕЧИТЬ</button></div>
+      <div class="ox-sec" style="color:#ff8a8a">ВЫДАЧА ПРЕДМЕТОВ</div>
+      <div class="ox-row">
+        <select id="oxAdmItemSel" style="flex:1;background:#1a1e26;color:#fff;border:1px solid #ff6b6b44;border-radius:5px;padding:7px">
+          ${(Object.keys(STACK_SIZE) as ItemId[]).map((i) => `<option value="${i}">${escHtml(nameRu(i))}</option>`).join('')}
+        </select>
+        <div class="ox-seg">
+          <button class="ox-adm-btn" data-agive="1">+1</button>
+          <button class="ox-adm-btn" data-agive="10">+10</button>
+          <button class="ox-adm-btn" data-agive="100">+100</button>
+        </div>
+      </div>
+      <div class="ox-sec" style="color:#ff8a8a">ТЕЛЕПОРТ ПО КООРДИНАТАМ</div>
+      <div class="ox-row">
+        <input id="oxAdmTpX" type="number" placeholder="X" style="width:84px;background:#1a1e26;color:#fff;border:1px solid #ff6b6b44;border-radius:5px;padding:7px">
+        <input id="oxAdmTpZ" type="number" placeholder="Z" style="width:84px;background:#1a1e26;color:#fff;border:1px solid #ff6b6b44;border-radius:5px;padding:7px">
+        <button id="oxAdmTpGo" class="ox-adm-btn">ТП</button>
+      </div>
+      <div class="ox-sec" style="color:#ff8a8a">ТЕЛЕПОРТ БОТОВ</div>
+      <div class="ox-row">
+        <select id="oxAdmBotSel" style="flex:1;background:#1a1e26;color:#fff;border:1px solid #ff6b6b44;border-radius:5px;padding:7px"></select>
+        <div class="ox-seg">
+          <button id="oxAdmToBot" class="ox-adm-btn">К нему</button>
+          <button id="oxAdmBotHere" class="ox-adm-btn">Ко мне</button>
+        </div>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(adminModal);
+  const openAdminModal = (show: boolean): void => {
+    adminModal.style.display = show ? 'flex' : 'none';
+    if (show) {
+      const flyBtn = document.getElementById('oxAdmFlyBtn');
+      if (flyBtn) flyBtn.textContent = ctl.fly ? 'ВКЛ' : 'ВЫКЛ';
+      const botSel = document.getElementById('oxAdmBotSel') as HTMLSelectElement | null;
+      if (botSel) {
+        const live = world.bots.filter((b) => b.alive);
+        botSel.innerHTML = live.map((b) => `<option value="${b.id}">${escHtml(b.name)}</option>`).join('');
+      }
+    }
+  };
+
+  const ensureRedAdminBtn = (): void => {
+    if (!player.isAdmin || !menuEl || document.getElementById('bAdminRed')) return;
+    const btn = document.createElement('button');
+    btn.id = 'bAdminRed';
+    btn.className = 'pb';
+    btn.textContent = '★ АДМИН';
+    btn.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      openAdminModal(adminModal.style.display !== 'flex');
+    });
+    menuEl.prepend(btn);
+  };
+  ensureRedAdminBtn();
+
+  document.getElementById('oxAdmModalClose')?.addEventListener('click', () => openAdminModal(false));
+  document.getElementById('oxAdmFlyBtn')?.addEventListener('click', () => {
+    toast(runCommand('/fly'));
+    const flyBtn = document.getElementById('oxAdmFlyBtn');
+    if (flyBtn) flyBtn.textContent = ctl.fly ? 'ВКЛ' : 'ВЫКЛ';
+  });
+  document.getElementById('oxAdmHealBtn')?.addEventListener('click', () => {
+    player.hp = PLAYER.MAX_HP;
+    lastHp = player.hp;
+    toast('Здоровье восстановлено (100 HP)');
+  });
+  adminModal.querySelectorAll<HTMLButtonElement>('button[data-agive]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const id = (document.getElementById('oxAdmItemSel') as HTMLSelectElement).value as ItemId;
+      toast(giveItem(world, player, id, Number(b.dataset.agive)).msg ?? 'Выдано');
+    });
+  });
+  document.getElementById('oxAdmTpGo')?.addEventListener('click', () => {
+    const x = Number((document.getElementById('oxAdmTpX') as HTMLInputElement).value);
+    const z = Number((document.getElementById('oxAdmTpZ') as HTMLInputElement).value);
+    if (Number.isFinite(x) && Number.isFinite(z)) toast(runCommand(`/tp ${x} ${z}`));
+  });
+  document.getElementById('oxAdmToBot')?.addEventListener('click', () => {
+    const id = Number((document.getElementById('oxAdmBotSel') as HTMLSelectElement).value);
+    const bot = world.bots.find((b) => b.id === id && b.alive);
+    if (bot) { tpToBot(bot); toast(`Телепорт к ${bot.name}`); }
+  });
+  document.getElementById('oxAdmBotHere')?.addEventListener('click', () => {
+    const id = Number((document.getElementById('oxAdmBotSel') as HTMLSelectElement).value);
+    const bot = world.bots.find((b) => b.id === id && b.alive);
+    if (bot) { bringBot(bot); toast(`${bot.name} телепортирован к вам`); }
+  });
+  const dSet = document.getElementById('dSet');
+  const openFullSet = (open: boolean): void => {
+    if (!dSet) return;
+    setOpen = open;
+    dSet.classList.toggle('open', open);
+    dSet.style.display = open ? 'flex' : 'none';
+  };
+
+  if (dSet) {
+    dSet.classList.add('ox-full');
+    dSet.style.right = 'auto';
+    dSet.innerHTML = `
+      <button id="oxSetClose" class="ox-close">×</button>
+      <div class="ox-nav">
+        <div>
+          <div class="ox-title">НАСТРОЙКИ</div>
+          <div class="ox-tabs">
+            <button class="ox-tab active" data-oxtab="sens">ЧУВСТВИТЕЛЬНОСТЬ</button>
+            <button class="ox-tab" data-oxtab="gfx">ГРАФИКА</button>
+            <button class="ox-tab" data-oxtab="sys">СИСТЕМА</button>
+          </div>
+        </div>
+        <div class="ox-ver">RELIZOXIDE v1.0</div>
+      </div>
+      <div class="ox-body">
+        <div id="oxPane-sens">
+          <div class="ox-sec">ЧУВСТВИТЕЛЬНОСТЬ КАМЕРЫ</div>
+          <div class="ox-row"><span class="ox-row-lbl">ОБЩАЯ ЧУВСТВИТЕЛЬНОСТЬ</span><div class="ox-slider-wrap"><span class="ox-row-val" id="val-all">100%</span><input class="ox-slider" type="range" min="20" max="250" step="5" value="100" data-skey="all"></div></div>
+          <div class="ox-row"><span class="ox-row-lbl">ОТ БЕДРА</span><div class="ox-slider-wrap"><span class="ox-row-val" id="val-hip">100%</span><input class="ox-slider" type="range" min="20" max="250" step="5" value="100" data-skey="hip"></div></div>
+          <div class="ox-row"><span class="ox-row-lbl">В ПРИЦЕЛЕ (ADS)</span><div class="ox-slider-wrap"><span class="ox-row-val" id="val-ads">60%</span><input class="ox-slider" type="range" min="15" max="200" step="5" value="60" data-skey="ads"></div></div>
+        </div>
+        <div id="oxPane-gfx" style="display:none">
+          <div class="ox-sec">КАЧЕСТВО И ПРОРИСОВКА</div>
+          <div class="ox-row"><span class="ox-row-lbl">КАЧЕСТВО ГРАФИКИ</span><div class="ox-seg" id="oxPrSeg"><button data-pr="1">НИЗКОЕ</button><button data-pr="1.5" class="active">СРЕДНЕЕ</button><button data-pr="2">ВЫСОКОЕ</button></div></div>
+          <div class="ox-row"><span class="ox-row-lbl">УГОЛ ОБЗОРА (FOV)</span><div class="ox-slider-wrap"><span class="ox-row-val" id="val-fov">72</span><input class="ox-slider" id="oxFovSlider" type="range" min="60" max="95" step="1" value="72"></div></div>
+        </div>
+        <div id="oxPane-sys" style="display:none">
+          <div class="ox-sec">ДЕЙСТВИЯ ПЕРСОНАЖА</div>
+          <div class="ox-row"><span class="ox-row-lbl">ПЕРЕРОДИТЬСЯ (СУИЦИД)</span><div class="ox-seg"><button id="oxSysSuicide" style="background:#9e3c2b;color:#fff">УМЕРЕТЬ</button></div></div>
+          <div class="ox-row"><span class="ox-row-lbl">СБРОСИТЬ СОХРАНЕНИЕ МИРА</span><div class="ox-seg"><button id="oxSysWipe" style="background:#611;color:#fff">СБРОСИТЬ ВСЁ</button></div></div>
+          <div class="ox-sec">КОМАНДНАЯ СТРОКА</div>
+          <div class="ox-row">
+            <input id="oxAdmCmdInp" value="/admin " style="flex:1;padding:8px;border-radius:5px;border:1px solid #fff3;background:#141b26;color:#fff;font-size:14px;-webkit-user-select:text;user-select:text">
+            <div class="ox-seg"><button id="oxAdmCmdRun" style="background:#c84b2a;color:#fff">ВЫПОЛНИТЬ</button></div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    dSet.querySelectorAll<HTMLButtonElement>('.ox-tab').forEach((tab) => {
+      tab.addEventListener('click', () => {
+        dSet.querySelectorAll('.ox-tab').forEach((t) => t.classList.remove('active'));
+        tab.classList.add('active');
+        const key = tab.dataset.oxtab;
+        ['sens', 'gfx', 'sys'].forEach((p) => {
+          const el = document.getElementById(`oxPane-${p}`);
+          if (el) el.style.display = p === key ? 'block' : 'none';
+        });
+      });
+    });
+
+    dSet.querySelectorAll<HTMLInputElement>('input[data-skey]').forEach((inp) => {
+      inp.addEventListener('input', () => {
+        const k = inp.dataset.skey as 'all' | 'hip' | 'ads';
+        const pct = Number(inp.value);
+        const s = { all: 1, hip: 1, ads: 0.6, ...JSON.parse(localStorage.getItem('oxide_sens_v1') || '{}') };
+        s[k] = +(pct / 100).toFixed(2);
+        localStorage.setItem('oxide_sens_v1', JSON.stringify(s));
+        const lbl = document.getElementById(`val-${k}`);
+        if (lbl) lbl.textContent = `${pct}%`;
+      });
+    });
+
+    document.getElementById('oxPrSeg')?.addEventListener('click', (e) => {
+      const b = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('button[data-pr]');
+      if (!b) return;
+      gfx.pr = Number(b.dataset.pr || '1.5');
+      applyGfx();
+      document.querySelectorAll('#oxPrSeg button').forEach((x) => x.classList.toggle('active', x === b));
+    });
+
+    document.getElementById('oxFovSlider')?.addEventListener('input', (e) => {
+      const v = Number((e.target as HTMLInputElement).value);
+      camera.fov = v;
+      camera.updateProjectionMatrix();
+      const lbl = document.getElementById('val-fov');
+      if (lbl) lbl.textContent = String(v);
+    });
+
+    document.getElementById('oxAdmCmdRun')?.addEventListener('click', () => {
+      const cmdInp = document.getElementById('oxAdmCmdInp') as HTMLInputElement | null;
+      if (!cmdInp) return;
+      const line = cmdInp.value.trim();
+      if (!line) return;
+      const resMsg = runCommand(line.startsWith('/') ? line : `/admin ${line}`);
+      toast(resMsg);
+      cmdInp.value = '/admin ';
+      if (player.isAdmin) { ensureRedAdminBtn(); openFullSet(false); openAdminModal(true); }
+    });
+
+    document.getElementById('oxSysWipe')?.addEventListener('click', () => { localStorage.removeItem('oxide_save_v1'); location.reload(); });
+    document.getElementById('oxSetClose')?.addEventListener('pointerup', (e) => { e.stopPropagation(); e.preventDefault(); openFullSet(false); });
+    document.getElementById('bSet')?.addEventListener('pointerdown', (e) => {
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      const opening = !dSet.classList.contains('open');
+      if (opening) {
+        const cmdInp = document.getElementById('oxAdmCmdInp') as HTMLInputElement | null;
+        if (cmdInp && !cmdInp.value.trim()) cmdInp.value = '/admin ';
+      }
+      openFullSet(opening);
+    }, true);
+  }
+  type BagItem = { x: number; z: number; cdUntil: number };
+  const bags: BagItem[] = JSON.parse(localStorage.getItem('oxide_bags_v1') || '[]');
+  const saveBags = (): void => localStorage.setItem('oxide_bags_v1', JSON.stringify(bags));
+
+  if (menuEl && !document.getElementById('bAddBag')) {
+    const bBagBtn = document.createElement('button');
+    bBagBtn.id = 'bAddBag';
+    bBagBtn.className = 'pb';
+    bBagBtn.textContent = 'Спалка';
+    bBagBtn.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      if (bags.length >= 3) bags.shift();
+      bags.push({ x: player.pos.x, z: player.pos.z, cdUntil: 0 });
+      saveBags();
+      toast(`Спалка поставлена (${bags.length}/3)`);
+    });
+    menuEl.appendChild(bBagBtn);
+  }
+
+  let aliveStart = performance.now();
+  let deathPlace = { x: player.pos.x, z: player.pos.z };
+  let pickedIdx = -1;
+
+  const deathScreen = document.createElement('div');
+  deathScreen.id = 'oxFullDeath';
+  deathScreen.style.cssText = 'position:fixed;inset:0;z-index:9700;background:#111419;display:none;flex-direction:row;color:#fff;pointer-events:auto;touch-action:manipulation';
+  deathScreen.innerHTML = `
+    <div style="position:relative;flex:1;min-width:0;height:100%;background:#0e2236;overflow:hidden"><canvas id="oxFullDeathMap" style="width:100%;height:100%;display:block"></canvas></div>
+    <div style="width:min(38vw,310px);min-width:230px;height:100%;background:#181c22;border-left:1px solid #ffffff1f;display:flex;flex-direction:column;justify-content:space-between;padding:12px 14px;overflow-y:auto">
+      <div>
+        <div style="text-align:center;font-size:20px;font-weight:800;letter-spacing:.08em;margin-bottom:10px">ВЫ ПОГИБЛИ</div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px">
+          <div><div style="font-size:10px;color:#8e98a8;margin-bottom:3px">КТО УБИЛ</div><div id="oxDKiller" style="background:#232830;padding:6px 8px;border-radius:5px;font-size:12px;font-weight:700">Остров / Бот</div></div>
+          <div><div style="font-size:10px;color:#8e98a8;margin-bottom:3px">ДИСТАНЦИЯ</div><div id="oxDDist" style="background:#9e3c2b;padding:6px 8px;border-radius:5px;font-size:12px;font-weight:800;text-align:center">0.0м</div></div>
+          <div style="grid-column:1 / -1"><div style="font-size:10px;color:#8e98a8;margin-bottom:3px">ПРОЖИТО</div><div id="oxDAlive" style="background:#4b7832;padding:6px 8px;border-radius:5px;font-size:12px;font-weight:800;text-align:center">0м 0с</div></div>
+        </div>
+        <div style="font-size:13px;font-weight:700;color:#cfd7e3;text-align:center;margin:6px 0">Выберите точку возрождения</div>
+        <div id="oxDList" style="display:flex;flex-direction:column;gap:6px"></div>
+      </div>
+      <button id="oxDRespBtn" style="width:100%;padding:13px;border-radius:6px;border:none;background:#568438;color:#fff;font-size:16px;font-weight:800;letter-spacing:.06em;margin-top:10px">ВОЗРОДИТЬСЯ</button>
+    </div>
+  `;
+  document.body.appendChild(deathScreen);
+
+  const renderDeathList = (): void => {
+    const sec = Math.max(0, Math.floor((performance.now() - aliveStart) / 1000));
+    const aEl = document.getElementById('oxDAlive');
+    if (aEl) aEl.textContent = `${Math.floor(sec / 60)}м ${sec % 60}с`;
+
+    let nearestBot: BotEntity | null = null;
+    let bestD = 120;
+    for (const b of world.bots) {
+      if (!b.alive) continue;
+      const d = Math.hypot(b.pos.x - deathPlace.x, b.pos.z - deathPlace.z);
+      if (d < bestD) { bestD = d; nearestBot = b; }
+    }
+    const kEl = document.getElementById('oxDKiller');
+    const dEl = document.getElementById('oxDDist');
+    if (kEl) kEl.textContent = nearestBot ? nearestBot.name : 'Остров / Суицид';
+    if (dEl) dEl.textContent = nearestBot ? `${bestD.toFixed(1)}м` : '0.0м';
+
+    const list = document.getElementById('oxDList');
+    if (list) {
+      const now = performance.now();
+      let html = `<button data-bidx="-1" style="padding:10px;border-radius:6px;border:1px solid ${pickedIdx === -1 ? '#7cb342' : '#ffffff22'};background:${pickedIdx === -1 ? '#2a3326' : '#232830'};color:#fff;font-weight:700;text-align:left">↻ Пляж (случайная точка)</button>`;
+      bags.forEach((b, i) => {
+        const left = Math.max(0, Math.ceil((b.cdUntil - now) / 1000));
+        html += `<button data-bidx="${i}" ${left > 0 ? 'disabled' : ''} style="display:flex;justify-content:space-between;padding:10px;border-radius:6px;border:1px solid ${pickedIdx === i ? '#7cb342' : '#ffffff22'};background:${pickedIdx === i ? '#2a3326' : '#232830'};color:#fff;font-weight:700;opacity:${left > 0 ? 0.5 : 1}"><span>Спалка #${i + 1}</span><span>${left > 0 ? left + 'с' : 'Готово'}</span></button>`;
+      });
+      list.innerHTML = html;
+    }
+
+    const cv = document.getElementById('oxFullDeathMap') as HTMLCanvasElement | null;
+    if (cv) {
+      const rect = cv.getBoundingClientRect();
+      cv.width = Math.max(260, Math.round(rect.width || window.innerWidth * 0.6));
+      cv.height = Math.max(220, Math.round(rect.height || window.innerHeight));
+      const c = cv.getContext('2d')!;
+      const size = Math.min(cv.width, cv.height);
+      const ox = (cv.width - size) / 2;
+      const oy = (cv.height - size) / 2;
+      c.fillStyle = '#0e2236';
+      c.fillRect(0, 0, cv.width, cv.height);
+      c.drawImage(mapBase, ox, oy, size, size);
+      c.fillStyle = '#ff3b3b';
+      c.beginPath();
+      c.arc(ox + ((deathPlace.x + MAP_HALF) / WORLD.SIZE) * size, oy + ((deathPlace.z + MAP_HALF) / WORLD.SIZE) * size, 8, 0, Math.PI * 2);
+      c.fill();
+    }
+  };
+
+  const openFullDeath = (): void => { deathPlace = { x: player.pos.x, z: player.pos.z }; deathScreen.style.display = 'flex'; renderDeathList(); };
+  document.getElementById('oxSysSuicide')?.addEventListener('click', () => { openFullSet(false); player.hp = 0; checkDeath(); openFullDeath(); });
+  document.getElementById('oxDList')?.addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('button[data-bidx]');
+    if (!b || b.disabled) return;
+    pickedIdx = Number(b.dataset.bidx);
+    renderDeathList();
+  });
+
+  document.getElementById('oxDRespBtn')?.addEventListener('click', () => {
+    const bag = pickedIdx >= 0 ? (bags[pickedIdx] ?? null) : null;
+    if (bag && performance.now() < bag.cdUntil) { toast('Спалка на перезарядке'); return; }
+    if (bag) { bag.cdUntil = performance.now() + 30000; saveBags(); }
+
+    deathScreen.style.display = 'none';
+    const oldDead = document.getElementById('dead');
+    if (oldDead) oldDead.style.display = 'none';
+
+    respawn();
+    player.hp = PLAYER.MAX_HP;
+    player.alive = true;
+    lastHp = PLAYER.MAX_HP;
+    setOpen = false;
+    bagOpen = false;
+    chatOpen = false;
+    ctl.keys.clear();
+    ctl.joy.x = 0;
+    ctl.joy.y = 0;
+    ctl.vy = 0;
+
+    if (bag) { player.pos.x = bag.x; player.pos.z = bag.z; player.pos.y = getHeight(bag.x, bag.z) + 0.2; }
+    aliveStart = performance.now();
+    pickedIdx = -1;
+    toast(bag ? 'Возрождение на спалке' : 'Возрождение на пляже');
+  });
+
+  setInterval(() => {
+    const oldDead = document.getElementById('dead');
+    if (oldDead && oldDead.style.display === 'flex' && deathScreen.style.display !== 'flex') {
+      oldDead.style.display = 'none';
+      openFullDeath();
+    }
+  }, 150);
+})();
