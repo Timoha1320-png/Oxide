@@ -4563,3 +4563,258 @@ requestAnimationFrame(frame);
     }
   }, 150);
 })();
+// ───────────── ЧАСТЬ 1: КНОПКА ЛОББИ В МЕНЮ + ЭКРАН СМЕРТИ И КАРТА ─────────────
+  const sysPane = document.getElementById('oxPane-sys');
+  const origLobbyBtn = document.getElementById('toLobby');
+  if (origLobbyBtn) {
+    origLobbyBtn.style.cssText = 'display:none!important';
+  }
+  if (sysPane && !document.getElementById('oxGoLobbyBtn')) {
+    const lobbyRow = document.createElement('div');
+    lobbyRow.className = 'ox-row';
+    lobbyRow.innerHTML =
+      '<span class="ox-row-lbl">ВЫЙТИ В ГЛАВНОЕ МЕНЮ</span>' +
+      '<div class="ox-seg"><button id="oxGoLobbyBtn" style="background:#38465c;color:#fff;padding:8px 14px">В ЛОББИ</button></div>';
+    sysPane.appendChild(lobbyRow);
+    document.getElementById('oxGoLobbyBtn')?.addEventListener('pointerup', (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      openFullSet(false);
+      origLobbyBtn?.click();
+    });
+  }
+
+  type BagItem = { x: number; z: number; cdUntil: number };
+  const bags: BagItem[] = JSON.parse(localStorage.getItem('oxide_bags_v1') || '[]');
+  const saveBags = (): void => localStorage.setItem('oxide_bags_v1', JSON.stringify(bags));
+
+  if (menuEl && !document.getElementById('bAddBag')) {
+    const bBagBtn = document.createElement('button');
+    bBagBtn.id = 'bAddBag';
+    bBagBtn.className = 'pb';
+    bBagBtn.textContent = 'Спалка';
+    bBagBtn.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      if (bags.length >= 3) bags.shift();
+      bags.push({ x: player.pos.x, z: player.pos.z, cdUntil: 0 });
+      saveBags();
+      toast(`Спалка поставлена (${bags.length}/3)`);
+    });
+    menuEl.appendChild(bBagBtn);
+  }
+
+  let aliveStart = performance.now();
+  let deathPlace = { x: player.pos.x, z: player.pos.z };
+  let pickedIdx = -1;
+  let mapBounds = { ox: 0, oy: 0, size: 300 };
+
+  const deathScreen = document.createElement('div');
+  deathScreen.id = 'oxFullDeath';
+  deathScreen.style.cssText =
+    'position:fixed;inset:0;z-index:9700;background:#111419;display:none;flex-direction:row;color:#fff;pointer-events:auto;touch-action:manipulation';
+  deathScreen.innerHTML = [
+    '<div style="position:relative;flex:1;min-width:0;height:100%;background:#0e2236;overflow:hidden"><canvas id="oxFullDeathMap" style="width:100%;height:100%;display:block;touch-action:manipulation"></canvas></div>',
+    '<div style="width:min(38vw,310px);min-width:230px;height:100%;background:#181c22;border-left:1px solid #ffffff1f;display:flex;flex-direction:column;justify-content:space-between;padding:12px 14px;overflow-y:auto;-webkit-overflow-scrolling:touch;touch-action:pan-y">',
+    '<div><div style="text-align:center;font-size:20px;font-weight:800;letter-spacing:.08em;margin-bottom:10px">ВЫ ПОГИБЛИ</div>',
+    '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px">',
+    '<div><div style="font-size:10px;color:#8e98a8;margin-bottom:3px">КТО УБИЛ</div><div id="oxDKiller" style="background:#232830;padding:6px 8px;border-radius:5px;font-size:12px;font-weight:700">Остров / Бот</div></div>',
+    '<div><div style="font-size:10px;color:#8e98a8;margin-bottom:3px">ДИСТАНЦИЯ</div><div id="oxDDist" style="background:#9e3c2b;padding:6px 8px;border-radius:5px;font-size:12px;font-weight:800;text-align:center">0.0м</div></div>',
+    '<div style="grid-column:1 / -1"><div style="font-size:10px;color:#8e98a8;margin-bottom:3px">ПРОЖИТО</div><div id="oxDAlive" style="background:#4b7832;padding:6px 8px;border-radius:5px;font-size:12px;font-weight:800;text-align:center">0м 0с</div></div>',
+    '</div><div style="font-size:13px;font-weight:700;color:#cfd7e3;text-align:center;margin:6px 0">Выберите точку возрождения</div>',
+    '<div id="oxDList" style="display:flex;flex-direction:column;gap:6px"></div></div>',
+    '<button id="oxDRespBtn" style="width:100%;padding:14px;border-radius:6px;border:none;background:#568438;color:#fff;font-size:16px;font-weight:800;letter-spacing:.06em;margin-top:10px;touch-action:manipulation">ВОЗРОДИТЬСЯ</button>',
+    '</div>',
+  ].join('');
+  document.body.appendChild(deathScreen);
+// ───────────── ЧАСТЬ 2: КАРТА СМЕРТИ С ТОЧКАМИ СПАЛОК И ВЫБОРОМ ─────────────
+  const renderDeathList = (): void => {
+    const sec = Math.max(0, Math.floor((performance.now() - aliveStart) / 1000));
+    const aEl = document.getElementById('oxDAlive');
+    if (aEl) aEl.textContent = `${Math.floor(sec / 60)}м ${sec % 60}с`;
+
+    let nearestBot: BotEntity | null = null;
+    let bestD = 120;
+    for (const b of world.bots) {
+      if (!b.alive) continue;
+      const d = Math.hypot(b.pos.x - deathPlace.x, b.pos.z - deathPlace.z);
+      if (d < bestD) { bestD = d; nearestBot = b; }
+    }
+    const kEl = document.getElementById('oxDKiller');
+    const dEl = document.getElementById('oxDDist');
+    if (kEl) kEl.textContent = nearestBot ? nearestBot.name : 'Остров / Суицид';
+    if (dEl) dEl.textContent = nearestBot ? `${bestD.toFixed(1)}м` : '0.0м';
+
+    const list = document.getElementById('oxDList');
+    if (list) {
+      const now = performance.now();
+      let html = `<button data-bidx="-1" style="padding:11px;border-radius:6px;border:2px solid ${pickedIdx === -1 ? '#8bc34a' : '#ffffff22'};background:${pickedIdx === -1 ? '#2e3d28' : '#232830'};color:#fff;font-weight:700;text-align:left;touch-action:manipulation">↻ Пляж (случайная точка)</button>`;
+      bags.forEach((b, i) => {
+        const left = Math.max(0, Math.ceil((b.cdUntil - now) / 1000));
+        html += `<button data-bidx="${i}" style="display:flex;justify-content:space-between;padding:11px;border-radius:6px;border:2px solid ${pickedIdx === i ? '#8bc34a' : '#ffffff22'};background:${pickedIdx === i ? '#2e3d28' : '#232830'};color:#fff;font-weight:700;opacity:${left > 0 ? 0.55 : 1};touch-action:manipulation"><span>Спалка #${i + 1}</span><span>${left > 0 ? left + 'с' : 'Готово'}</span></button>`;
+      });
+      list.innerHTML = html;
+    }
+
+    const cv = document.getElementById('oxFullDeathMap') as HTMLCanvasElement | null;
+    if (cv) {
+      const rect = cv.getBoundingClientRect();
+      const W = Math.max(260, Math.round(rect.width || window.innerWidth * 0.6));
+      const H = Math.max(220, Math.round(rect.height || window.innerHeight));
+      cv.width = W;
+      cv.height = H;
+      const c = cv.getContext('2d')!;
+      const size = Math.min(W, H);
+      const ox = (W - size) / 2;
+      const oy = (H - size) / 2;
+      mapBounds = { ox, oy, size };
+      const toX = (wx: number): number => ox + ((wx + MAP_HALF) / WORLD.SIZE) * size;
+      const toY = (wz: number): number => oy + ((wz + MAP_HALF) / WORLD.SIZE) * size;
+
+      c.fillStyle = '#0e2236';
+      c.fillRect(0, 0, W, H);
+      c.drawImage(mapBase, ox, oy, size, size);
+
+      const letters = 'ABCDEFGH';
+      c.strokeStyle = 'rgba(0,0,0,0.32)';
+      c.lineWidth = 1;
+      c.font = 'bold 10px sans-serif';
+      for (let i = 0; i <= 8; i++) {
+        const gx = ox + (i / 8) * size;
+        const gy = oy + (i / 8) * size;
+        c.beginPath(); c.moveTo(gx, oy); c.lineTo(gx, oy + size); c.stroke();
+        c.beginPath(); c.moveTo(ox, gy); c.lineTo(ox + size, gy); c.stroke();
+        if (i < 8) {
+          c.fillStyle = '#ffffffcc';
+          c.fillText(letters[i]!, gx + 4, oy + 12);
+          c.fillText(String(i + 1), ox + 4, gy + 22);
+        }
+      }
+
+      c.strokeStyle = '#9e7346';
+      c.lineWidth = 2;
+      for (const r of world.roads) {
+        c.beginPath(); c.moveTo(toX(r.a.x), toY(r.a.z)); c.lineTo(toX(r.b.x), toY(r.b.z)); c.stroke();
+      }
+
+      const now = performance.now();
+      bags.forEach((b, i) => {
+        const bx = toX(b.x);
+        const by = toY(b.z);
+        c.fillStyle = pickedIdx === i ? '#ffd23a' : now >= b.cdUntil ? '#4caf50' : '#888';
+        c.beginPath(); c.arc(bx, by, 8, 0, Math.PI * 2); c.fill();
+        c.strokeStyle = '#fff';
+        c.lineWidth = 2;
+        c.stroke();
+        c.fillStyle = '#fff';
+        c.fillText(`Спалка ${i + 1}`, bx + 11, by + 4);
+      });
+
+      const dx = toX(deathPlace.x);
+      const dy = toY(deathPlace.z);
+      c.fillStyle = '#d93025';
+      c.beginPath(); c.arc(dx, dy, 9, 0, Math.PI * 2); c.fill();
+      c.strokeStyle = '#fff';
+      c.lineWidth = 2;
+      c.beginPath();
+      c.moveTo(dx - 4, dy - 4); c.lineTo(dx + 4, dy + 4);
+      c.moveTo(dx + 4, dy - 4); c.lineTo(dx - 4, dy + 4);
+      c.stroke();
+    }
+  };
+// ───────────── ЧАСТЬ 3: ЛОГИКА ПЕРЕРОЖДЕНИЯ И СБРОС БЛОКИРОВОК ─────────────
+  const openFullDeath = (): void => {
+    deathPlace = { x: player.pos.x, z: player.pos.z };
+    deathScreen.style.display = 'flex';
+    renderDeathList();
+  };
+
+  document.getElementById('oxSysSuicide')?.addEventListener('pointerup', (e) => {
+    e.stopPropagation();
+    e.preventDefault();
+    openFullSet(false);
+    player.hp = 0;
+    checkDeath();
+    openFullDeath();
+  });
+
+  document.getElementById('oxFullDeathMap')?.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    const rect = (e.currentTarget as HTMLCanvasElement).getBoundingClientRect();
+    const cx = e.clientX - rect.left;
+    const cy = e.clientY - rect.top;
+    const { ox, oy, size } = mapBounds;
+    const toX = (wx: number): number => ox + ((wx + MAP_HALF) / WORLD.SIZE) * size;
+    const toY = (wz: number): number => oy + ((wz + MAP_HALF) / WORLD.SIZE) * size;
+    bags.forEach((b, i) => {
+      if (Math.hypot(cx - toX(b.x), cy - toY(b.z)) <= 24) {
+        pickedIdx = i;
+        renderDeathList();
+      }
+    });
+  });
+
+  document.getElementById('oxDList')?.addEventListener('pointerdown', (e) => {
+    const b = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('button[data-bidx]');
+    if (!b) return;
+    e.stopPropagation();
+    const idx = Number(b.dataset.bidx);
+    if (idx >= 0 && bags[idx] && performance.now() < bags[idx]!.cdUntil) {
+      toast('Спалка на перезарядке');
+      return;
+    }
+    pickedIdx = idx;
+    renderDeathList();
+  });
+
+  const doFullRespawn = (e: Event): void => {
+    e.stopPropagation();
+    e.preventDefault();
+    const bag = pickedIdx >= 0 ? (bags[pickedIdx] ?? null) : null;
+    if (bag && performance.now() < bag.cdUntil) {
+      toast('Спалка на перезарядке');
+      return;
+    }
+    if (bag) {
+      bag.cdUntil = performance.now() + 30000;
+      saveBags();
+    }
+
+    deathScreen.style.display = 'none';
+    const oldDead = document.getElementById('dead');
+    if (oldDead) oldDead.style.display = 'none';
+
+    respawn();
+    player.hp = PLAYER.MAX_HP;
+    player.alive = true;
+    lastHp = PLAYER.MAX_HP;
+    setOpen = false;
+    bagOpen = false;
+    chatOpen = false;
+    ctl.keys.clear();
+    ctl.joy.x = 0;
+    ctl.joy.y = 0;
+    ctl.vy = 0;
+
+    if (bag) {
+      player.pos.x = bag.x;
+      player.pos.z = bag.z;
+      player.pos.y = getHeight(bag.x, bag.z) + 0.25;
+    }
+
+    aliveStart = performance.now();
+    pickedIdx = -1;
+    toast(bag ? 'Возрождение на спалке' : 'Возрождение на пляже');
+  };
+
+  document.getElementById('oxDRespBtn')?.addEventListener('pointerdown', doFullRespawn);
+
+  setInterval(() => {
+    const oldDead = document.getElementById('dead');
+    if (oldDead && oldDead.style.display === 'flex' && deathScreen.style.display !== 'flex') {
+      oldDead.style.display = 'none';
+      openFullDeath();
+    }
+    if (deathScreen.style.display === 'flex') renderDeathList();
+  }, 300);
+})();
